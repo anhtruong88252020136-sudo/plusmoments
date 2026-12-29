@@ -1,0 +1,195 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: #FAF7F2;
+    --foreground: #1C1917;
+    --font-serif: var(--font-playfair);
+    --font-sans: var(--font-montserrat);
+  }
+
+  html {
+    scroll-behavior: smooth;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    color: var(--foreground);
+    background: var(--background);
+    font-family: var(--font-montserrat), var(--font-sans), 'Montserrat', system-ui, -apple-system, sans-serif;
+    overflow-x: clip;
+  }
+
+  /* Loại bỏ độ trễ 300ms, sticky hover và viền xám mặc định trên thiết bị cảm ứng */
+  button,
+  a,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Custom Selection Color */
+  ::selection {
+    background-color: #DECDB8;
+    color: #1C1917;
+  }
+}
+
+/* Custom Luxury Scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: #F5F0E8;
+}
+::-webkit-scrollbar-thumb {
+  background: #CDB598;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #B89B77;
+}
+
+/* Vô hiệu hóa tính năng lưu và kéo ảnh trên trình duyệt di động & máy tính */
+img, picture, [data-protected-image] {
+  -webkit-touch-callout: none !important; /* Chặn menu giữ tay lưu ảnh trên iPhone/iPad Safari */
+  -webkit-user-select: none !important;
+  -khtml-user-select: none !important;
+  -moz-user-select: none !important;
+  -ms-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+  -khtml-user-drag: none !important;
+  -moz-user-drag: none !important;
+  -o-user-drag: none !important;
+  user-drag: none !important;
+}
+
+/* Blog detail Masonry & Figure Rules - Ngăn ngừa lủng khoảng trống do ảnh lệch chiều cao */
+article figure,
+.prose figure {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+@media (min-width: 768px) {
+  .prose .grid-cols-2 {
+    display: block !important;
+    column-count: 2;
+    column-gap: 1.5rem;
+  }
+  .prose .grid-cols-2 > * {
+    break-inside: avoid;
+    margin-bottom: 1.5rem;
+  }
+}
+
+/* Hide scrollbar for Chrome, Safari and Opera */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+/* Hide scrollbar for IE, Edge and Firefox */
+.no-scrollbar {
+  -ms-overflow-style: none;  /* IE and Edge */
+  scrollbar-width: none;  /* Firefox */
+}
+
+/* ============================================================================
+   LUXURY EDITORIAL & CINEMATIC MOTION UTILITIES (plusmoments.vn)
+   GPU-accelerated transforms & opacity only, with prefers-reduced-motion guard
+============================================================================ */
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+@keyframes luxury-ken-burns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.06) translate3d(0, -0.5%, 0);
+  }
+}
+
+.animate-luxury-ken-burns {
+  animation: luxury-ken-burns 12s cubic-bezier(0.37, 0, 0.63, 1) infinite alternate;
+  will-change: transform;
+}
+
+@keyframes luxury-scroll-breathe {
+  0%,
+  100% {
+    transform: translateY(-100%);
+    opacity: 0.25;
+  }
+  50% {
+    transform: translateY(100%);
+    opacity: 1;
+  }
+}
+
+.animate-luxury-scroll-breathe {
+  animation: luxury-scroll-breathe 2.4s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+/* Champagne Metallic Shimmer Sweep on CTA Buttons */
+.luxury-cta-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.luxury-cta-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  transform: translateX(-125%) skewX(-18deg);
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(245, 224, 187, 0.42),
+    transparent
+  );
+  transition: transform 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+}
+
+.luxury-cta-shimmer:hover::after {
+  transform: translateX(125%) skewX(-18deg);
+}
+
+/* Subtle Luminous Champagne Border Glow for Signature / Luxury Packages */
+@keyframes champagne-border-glow {
+  0%,
+  100% {
+    box-shadow: 0 20px 50px rgba(166, 130, 86, 0.16), 0 0 0 1px rgba(197, 160, 112, 0.45);
+  }
+  50% {
+    box-shadow: 0 24px 58px rgba(197, 160, 112, 0.28), 0 0 0 2px rgba(197, 160, 112, 0.85);
+  }
+}
+
+.luxury-signature-border {
+  animation: champagne-border-glow 4.5s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-luxury-ken-burns,
+  .animate-luxury-scroll-breathe,
+  .luxury-signature-border {
+    animation: none !important;
+  }
+  .luxury-cta-shimmer::after {
+    display: none !important;
+  }
+}
+
+
+

@@ -1,0 +1,1234 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  ADMIN
+  EDITOR
+  USER
+}
+
+model AdminUser {
+  id           String     @id @default(cuid())
+  username     String     @unique
+  fullName     String
+  email        String?    @unique
+  passwordHash String
+  role               AdminRole  @default(USER)
+  permissions        String[]   @default([]) // Module RBAC: ["HOMEPAGE", "ALBUMS", "PACKAGES", "BLOG", "INVITATIONS", "CONTACT"]
+  displayLabel       String?    // VD: "Phụ trách Bộ Sưu Tập", "Phụ trách Cẩm Nang Cưới"
+  mustChangePassword Boolean    @default(true)
+  passwordChangedAt  DateTime?
+  isActive           Boolean    @default(true)
+  lastLoginAt        DateTime?
+  createdAt          DateTime   @default(now())
+  updatedAt          DateTime   @updatedAt
+
+  albums             Album[]     @relation("UserAlbums")
+  posts              BlogPost[]  @relation("UserPosts")
+  mediaFiles         MediaFile[] @relation("UserMedia")
+  loginLogs          LoginLog[]
+
+  @@index([username])
+  @@index([role])
+}
+
+// -----------------------------------------------------------------------------
+// 1. SYSTEM SETTINGS ENGINE (Centralized Dynamic CMS Configuration)
+// -----------------------------------------------------------------------------
+model SystemSetting {
+  id                      String   @id @default("default")
+  siteName                String   @default("PlusMoments - Luxury Wedding Photography")
+  tagline                 String   @default("Lưu giữ khoảnh khắc thanh xuân và tình yêu vĩnh cửu")
+  defaultMetaTitle        String   @default("PlusMoments | Studio Chụp Ảnh Cưới Phong Cách Luxury & Cảm Xúc")
+  defaultMetaDescription  String   @default("PlusMoments Studio chuyên cung cấp dịch vụ chụp ảnh cưới Pre-Wedding, phóng sự cưới cao cấp với phong cách sang trọng, tự nhiên và đậm chất điện ảnh.")
+  defaultOgImage          String   @default("")
+  canonicalBaseUrl        String   @default("https://plusmoments.vn")
+
+  // System Maintenance Mode
+  isMaintenanceMode       Boolean  @default(false)
+  maintenanceNotice       String?  @db.Text @default("PlusMoments đang tiến hành nâng cấp hệ thống định kỳ. Chúng tôi sẽ trở lại trong ít phút.")
+
+  // Marketing & Ads Tracking
+  gtmId                           String?  @default("") // Google Tag Manager Container ID (e.g., GTM-XXXXXXX)
+  googleTagManagerId              String?  @default("") // Google Tag Manager ID (GTM-XXXXXX)
+  googleAdsId                     String?  @default("") // Google Ads Conversion Tag (e.g., AW-XXXXXXXXX)
+  googleAnalyticsId               String?  @default("") // Google Analytics 4 Measurement ID (G-XXXXXXXXXX)
+  googleAdsConversionLabel        String?  @default("") // Lead Form Submit Conversion Label (e.g., AbCdEfGhIjKlMnOp)
+  googleAdsLeadLabel              String?  @default("") // Conversion Label khi gửi form tư vấn
+  googleAdsPurchaseLabel          String?  @default("") // Conversion Label khi thanh toán cọc VietQR thành công
+  googleAdsPhoneConversionLabel   String?  @default("") // Hotline Call Click Conversion Label
+  googleAdsZaloConversionLabel    String?  @default("") // Zalo Click Conversion Label
+  googleAdsMessengerConversionLabel String? @default("") // Messenger Click Conversion Label
+  googleAdsConversionValue        Float?   @default(500000) // Default conversion value in VND (500,000đ)
+  googleAdsEnhancedConversions    Boolean  @default(true) // Enable Enhanced Conversions
+  metaPixelId                     String?  @default("") // Facebook Pixel ID (e.g., 123456789012345)
+  metaAdAccountId                 String?  @default("") // Meta Ads Account ID (e.g., act_1234567890)
+  metaAdsAccessToken              String?  @db.Text     // Meta Marketing API Access Token (ads_management, ads_read)
+  instagramActorId                String?  @default("") // Optional Instagram Business Actor ID (leave empty for Facebook-only)
+  tiktokPixelId                   String?  @default("") // TikTok Pixel ID (e.g., CXXXXXXXXXXXXX)
+  customHeadScript                String?  @db.Text     // Raw custom scripts injected before </head>
+  customBodyScript                String?  @db.Text     // Raw custom scripts injected after <body>
+
+  // Thank You Page (Trang Đích Đo Lường Chuyển Đổi Sau Gửi Form)
+  redirectOnSubmit                Boolean  @default(true) // Tự động chuyển hướng sang trang đích cảm ơn
+  thankYouPageUrl                 String?  @default("/cam-on")
+  thankYouTitle                   String?  @default("Đặt Lịch Tư Vấn Thành Công!")
+  thankYouMessage                 String?  @db.Text @default("Cảm ơn bạn đã tin tưởng PlusMoments. Ekip tư vấn sẽ liên hệ lại trong vòng 15 phút để gửi bảng báo giá chi tiết và bảo lưu ưu đãi 2.000.000đ.")
+  thankYouVoucherCode             String?  @default("PLUSMOMENTS-2TR")
+
+  // Google Ads Promotional Landing Page (/uu-dai)
+  landingPageEnabled              Boolean  @default(true)
+  landingPageTitle                String?  @default("Ưu Đãi Mùa Cưới 2025 - Tặng Gói Make-Up & Xe Rước Dâu")
+  landingPageSubtitle             String?  @db.Text @default("Đặc quyền dành riêng cho cặp đôi đăng ký trực tuyến hôm nay: Nhận ngay Voucher 2.000.000đ trừ trực tiếp vào gói chụp Pre-Wedding Luxury.")
+  landingPageBannerImage          String?  @default("")
+  landingPageSlotsRemaining       Int?     @default(5)
+  landingPageDiscountAmount       String?  @default("2.000.000đ")
+  landingPageDeadline             String?  @default("Áp dụng cho 10 cặp đôi đầu tiên trong tuần này")
+
+  // Studio Contact Information & High-Intent Conversion
+  hotline                 String   @default("0901577993")
+  hotlineDisplay          String   @default("0901 577 993")
+  zaloNumber              String   @default("0901577993")
+  zaloUrl                 String?  @default("https://zalo.me/0901577993")
+  messengerUrl            String?  @default("https://m.me/plusmoments.vn")
+  promoText               String   @default("Nhận Báo Giá Ưu Đãi 2Tr")
+  email                   String   @default("contact@plusmoments.vn")
+  studioAddress           String   @default("32/35 Cao Thắng, P. Bàn Cờ, Q.3, TP. Hồ Chí Minh")
+  googleMapsUrl           String   @default("https://maps.google.com")
+  googleMapsEmbedUrl      String?  @db.Text  // Chứa URL src từ thẻ iframe hoặc link embed
+  googleMapsShareUrl      String?  @db.Text  // Link chia sẻ Google Maps dẫn đường trực tiếp
+  openingHours            String   @default("09:00 - 21:00 (Thứ 2 - Chủ Nhật)")
+
+  // Social Channels (để trống thì frontend không render icon)
+  facebookUrl             String?
+  instagramUrl            String?
+  tiktokUrl               String?
+  youtubeUrl              String?
+
+  // Google Search Console & Indexing API Service Account JSON (fallback nếu .env chưa cấu hình)
+  googleServiceAccountJson String? @db.Text
+
+  // Google Drive Media Integration & Auto WebP Pipeline
+  driveFolderUrl          String?  @default("")
+  driveFolderId           String?  @default("")
+  googleDriveApiKey       String?  @default("")
+
+  // Google Gemini AI Assistant Integration
+  geminiApiKey            String?  @default("")
+  geminiModel             String?  @default("gemini-2.5-flash")
+  geminiTemperature       Float?   @default(0.7)
+  geminiTone              String?  @default("LUXURY_CINEMATIC")
+
+  // Pinecone Vector Database Integration (Lưu trữ Vector Ngữ Cảnh Ảnh)
+  pineconeApiKey          String?  @default("")
+  pineconeIndexHost       String?  @default("")
+  pineconeNamespace       String?  @default("plusmoments-media")
+
+  // VietQR & Multi-Gateway Real Payment Configuration (SePay / Casso / PayOS + VNPay + MoMo)
+  bankBin                 String?  @default("") // Mã BIN ngân hàng (ví dụ: 970422 cho MB, 970415 cho VietinBank, v.v.)
+  bankShortName           String?  @default("") // Tên viết tắt (ví dụ: "MBBank", "VCB", "TPBank")
+  bankAccountNumber       String?  @default("") // Số tài khoản ngân hàng
+  bankAccountName         String?  @default("") // Tên chủ tài khoản (in hoa không dấu)
+  paymentWebhookKey       String?  @default("") // Legacy secret token xác thực Webhook
+
+  // 1. VietQR Tự Động (SePay / Casso / PayOS)
+  vietqrEnabled           Boolean  @default(true)
+  vietqrProvider          String   @default("SEPAY") // "SEPAY" | "CASSO" | "PAYOS"
+  sepayApiKey             String?  @default("")
+  cassoSecureToken        String?  @default("")
+  payosClientId           String?  @default("")
+  payosApiKey             String?  @default("")
+  payosChecksumKey        String?  @default("")
+
+  // 2. VNPay (ATM / Visa / Mastercard)
+  vnpayEnabled            Boolean  @default(false)
+  vnpayMode               String   @default("sandbox") // "sandbox" | "production"
+  vnpayTmnCode            String?  @default("")
+  vnpayHashSecret         String?  @default("")
+
+  // 3. Ví MoMo
+  momoEnabled             Boolean  @default(false)
+  momoMode                String   @default("sandbox") // "sandbox" | "production"
+  momoPartnerCode         String?  @default("")
+  momoAccessKey           String?  @default("")
+  momoSecretKey           String?  @default("")
+
+  // SMTP Email Pro Configuration (Nodemailer)
+  smtpEnabled             Boolean  @default(true)
+  smtpHost                String?  @default("mail.plusmoments.vn") // Host của Email Pro
+  smtpPort                Int?     @default(465)
+  smtpSecure              Boolean  @default(true) // true: SSL (465), false: TLS (587)
+  smtpUser                String?  // Tài khoản email gửi (ví dụ: booking@plusmoments.vn)
+  smtpPass                String?  // Mật khẩu email
+  emailFrom               String?  @default("PlusMoments Wedding Studio <booking@plusmoments.vn>")
+  adminNotifyEmail        String?  @default("director.wedding@plusmoments.vn")
+
+  // Template email phản hồi form tư vấn (Consultation Leads)
+  consultLeadEmailSubject String?  @default("[PlusMoments] Xác nhận đăng ký tư vấn & Nhận ưu đãi 2.000.000đ")
+  consultLeadEmailBody    String?  @db.Text
+
+  // Template email xác nhận đặt mua gói dịch vụ (Package Orders)
+  packageOrderEmailSubject String? @default("[PlusMoments] Xác nhận đăng ký gói dịch vụ & Hướng dẫn thanh toán")
+  packageOrderEmailBody    String? @db.Text
+
+  // Brand Identity & Dynamic Logo
+  brandName               String?  @default("PLUS MOMENTS")
+  brandSlogan             String?  @default("LUXURY WEDDING STUDIO")
+  brandBio                String?  @db.Text @default("Chúng tôi ghi lại những rung cảm tinh khôi và chân thành nhất trong tình yêu của bạn bằng ngôn ngữ ánh sáng điện ảnh.")
+  address                 String?  @default("32/35 Cao Thắng, P. Bàn Cờ, Q.3, TP. Hồ Chí Minh")
+  contactEmail            String?  @default("contact@plusmoments.vn")
+  workingHours            String?  @default("09:00 - 21:00 (Thứ 2 - Chủ Nhật)")
+  copyrightText           String?  @default("© 2026 PlusMoments Wedding Studio. All rights reserved.")
+  logoType                String   @default("TEXT") // "TEXT" hoặc "IMAGE"
+  brandNamePart1          String   @default("PLUS")
+  brandNamePart2          String   @default("MOMENTS")
+  brandSubtitle           String   @default("LUXURY WEDDING STUDIO")
+  logoLightUrl            String?  // URL ảnh logo cho nền tối (Footer / Admin Sidebar)
+  logoDarkUrl             String?  // URL ảnh logo cho nền sáng (Header)
+
+  // Typography Logo & Customizer
+  logoTextPrimary         String?  @default("PLUS MOMENTS")
+  logoTextSecondary       String?  @default("LUXURY WEDDING STUDIO")
+
+  // Legal Pages CMS (Privacy Policy & Terms of Service)
+  legalPrivacyPolicyContent   String?  @db.Text
+  legalTermsOfServiceContent  String?  @db.Text
+  legalUpdatedAt              String?  @default("")
+  logoFontFamily          String?  @default("Playfair Display")
+  logoFontSize            Int?     @default(24)
+  logoFontWeight          String?  @default("600")
+  logoLetterSpacing       String?  @default("0.15em")
+  logoColorLight          String?  @default("#1A1614") // Màu hiển thị trên nền sáng
+  logoColorDark           String?  @default("#F5F2EB") // Màu hiển thị trên nền tối
+  logoAccentColor         String?  @default("#C5A880") // Màu chữ phụ / điểm nhấn
+
+  // Màu sắc Theme Hệ Thống (Theme Colors)
+  themePrimaryColor       String?  @default("#C5A880") // Màu vàng đồng / Accent
+  themeBgColor            String?  @default("#FAF8F5") // Màu nền chính
+  themeTextColor          String?  @default("#1C1917") // Màu chữ chính
+
+  // Dynamic Footer CMS Configuration
+  footerAboutText         String?  @db.Text @default("Chúng tôi không chỉ chụp ảnh cưới, chúng tôi ghi lại những rung cảm tinh khôi và chân thành nhất trong tình yêu của bạn bằng ngôn ngữ ánh sáng điện ảnh.")
+  footerNavCol1Title      String   @default("BỘ SƯU TẬP CƯỚI")
+  footerNavCol1Links      Json?    // Mảng: [{ label: "Ảnh Cưới Ngoại Cảnh Đà Lạt", url: "/albums?concept=Outdoor+Luxury" }]
+  footerNavCol2Title      String   @default("BẢNG GIÁ & DỊCH VỤ")
+  footerNavCol2Links      Json?    // Mảng: [{ label: "Gói Chụp Pre-Wedding Trọn Gói", url: "/pricing" }]
+  footerAddress           String?  @default("32/35 Cao Thắng, P. Bàn Cờ, Q.3, TP. Hồ Chí Minh")
+  footerHotline           String?  @default("0901577993")
+  footerEmail             String?  @default("contact@plusmoments.vn")
+  footerWorkingHours      String?  @default("09:00 - 21:00 hàng ngày")
+  footerCopyrightText     String   @default("© 2026 PlusMoments Wedding Studio. All rights reserved.")
+  footerPolicyLinks       Json?    // Mảng: [{ label: "Chính Sách Bảo Mật", url: "/contact" }, { label: "Quy Trình & Hợp Đồng", url: "/pricing" }]
+
+  // Dynamic Pricing Page FAQs
+  pricingFaqs             Json?    // Array: [{ id: "...", question: "...", answer: "...", order: 1 }]
+
+  // Anti-Bot / Human Verification (Cloudflare Turnstile — optional, falls back to built-in signed challenge)
+  turnstileSiteKey        String?  @default("")
+  turnstileSecretKey      String?  @default("")
+
+  // Customer OAuth Login (Google & Facebook — optional DB fallback alongside .env)
+  googleOAuthClientId     String?  @default("")
+  googleOAuthClientSecret String?  @default("")
+  facebookAppId           String?  @default("")
+  facebookAppSecret       String?  @default("")
+
+  updatedAt               DateTime @updatedAt
+  createdAt               DateTime @default(now())
+}
+
+// -----------------------------------------------------------------------------
+// 2. WEDDING ALBUMS & MEDIA GALLERY
+// -----------------------------------------------------------------------------
+model Album {
+  id              String       @id @default(cuid())
+  title           String
+  slug            String       @unique
+  subtitle        String?
+  concept         String       // "Pre-Wedding Cinematic", "Studio Editorial", "Phóng Sự Cưới", "Outdoor Luxury"
+  location        String       // "Đà Lạt", "TP. Hồ Chí Minh", "Phú Quốc", "Studio"
+  coupleNames     String       // "Hoàng Long & Khánh Linh"
+  shootingDate    DateTime?
+  description     String?      @db.Text
+  coverImage      String       // URL of main cover image
+  featured        Boolean      @default(false) // Display on homepage hero/highlights
+  orderIndex      Int          @default(0)
+  published       Boolean      @default(true)
+  views           Int          @default(0)
+
+  // Dynamic SEO Fields
+  metaTitle       String?
+  metaDescription String?
+  seoKeywords     String[]     @default([])
+  seoArticle      String?      @db.Text
+  lastIndexedAt   DateTime?
+  indexStatus     String?      // "INDEX_REQUESTED" | "PENDING"
+
+  // Cinematic Highlight & Video Reels (YouTube / Vimeo)
+  videoUrl        String?
+  videoLinks      Json?
+
+  packageId       String?
+  package         ServicePackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  createdById     String?
+  createdBy       AdminUser?      @relation("UserAlbums", fields: [createdById], references: [id], onDelete: SetNull)
+
+  media           AlbumMedia[]
+  testimonials    Testimonial[]
+
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([slug])
+  @@index([concept])
+  @@index([featured])
+  @@index([packageId])
+  @@index([createdById])
+}
+
+model AlbumMedia {
+  id           String   @id @default(cuid())
+  albumId      String
+  album        Album    @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  url          String
+  altText      String
+  caption      String?
+  width        Int      @default(1920)
+  height       Int      @default(1280)
+  blurDataUrl  String?  @db.Text
+  isCover      Boolean  @default(false)
+  orderIndex   Int      @default(0)
+  createdAt    DateTime @default(now())
+
+  @@index([albumId])
+  @@index([orderIndex])
+}
+
+// -----------------------------------------------------------------------------
+// 3. SERVICE PRICING PACKAGES
+// -----------------------------------------------------------------------------
+model ServicePackage {
+  id            String   @id @default(cuid())
+  name          String   // "Gói Silver Classic", "Gói Gold Luxury", "Gói Diamond Royal"
+  slug          String   @unique
+  category      String   // "PRE_WEDDING", "WEDDING_DAY", "STUDIO_CONCEPT"
+  subtitle      String?
+  price         Decimal  @db.Decimal(15, 2)
+  originalPrice Decimal? @db.Decimal(15, 2)
+  unit          String   @default("trọn gói")
+  isPopular     Boolean  @default(false)
+  isFeatured    Boolean  @default(false)
+  orderIndex    Int      @default(0)
+  published     Boolean  @default(true)
+
+  coverImage      String   @default("")
+  demoImages      String?  @db.Text // JSON array of 6-8 actual product/demo photo URLs
+  galleryLayout   String?  @default("editorial-masonry") // 'editorial-masonry' | 'magazine-grid' | 'cinematic-showcase'
+  highlightPoints String?  @db.Text // JSON array of 3 core summary highlights for outside card
+  videoLinks      Json?    // Array of Google Drive videos: [{ id: string, title?: string, driveUrl: string, aspectRatio?: '16:9' | '9:16' }]
+
+  // Package content details (stored as JSON string or text)
+  inclusions      String   @db.Text // Bullet points: Trang phục cưới, album photobook, ảnh cổng ép gỗ...
+  deliverables    String?  @db.Text // Trả toàn bộ file gốc, 35 ảnh blend màu cao cấp...
+
+  albums          Album[]
+  blogPosts       BlogPost[]
+  orders          Order[]
+  reviews         PackageReview[]
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([category])
+  @@index([isPopular])
+}
+
+// -----------------------------------------------------------------------------
+// 4. HIGH-INTENT LEADS & CONSULTATION BOOKINGS
+// -----------------------------------------------------------------------------
+model LeadBooking {
+  id                String   @id @default(cuid())
+  fullName          String
+  phone             String
+  email             String?
+  customerEmail     String?
+  zalo              String?
+  weddingDate       String?  // Tentative date string (ngày dự kiến chụp / cưới)
+  packageInterested String?  // Tên gói dịch vụ quan tâm
+  expectedPackage   String?  // Alias for backward compatibility
+  estimatedBudget   String?  // Budget tier
+  notes             String?  @db.Text
+
+  // Conversion Tracking Attributes
+  sourceUrl         String?
+  utmSource         String?
+  utmMedium         String?
+  utmCampaign       String?
+  utmTerm           String?
+  utmContent        String?
+  gclid             String?  // Google Click ID for Google Ads offline & enhanced conversion match
+  conversionValue   Float?   // Estimated conversion value in VND
+
+  status            String   @default("NEW") // "NEW", "CONTACTED", "BOOKED", "CANCELLED"
+  isRead            Boolean  @default(false) // Đánh dấu đã đọc trong Admin
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([status])
+  @@index([isRead])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 5. TESTIMONIALS (Customer Reviews / Love Stories)
+// -----------------------------------------------------------------------------
+model Testimonial {
+  id            String   @id @default(cuid())
+  coupleNames   String   // "Đức Anh & Mai Phương"
+  weddingDate   String?  // "Tháng 10, 2026"
+  quote         String   @db.Text // Dòng trích dẫn in đậm nổi bật
+  content       String?  @db.Text // Nội dung chia sẻ chi tiết
+  reviewContent String?  @db.Text // Backward compatibility
+  rating        Int      @default(5)
+  coverImageUrl String?  @default("")
+  avatarUrl     String?  // Ảnh đại diện dâu rể hoặc ảnh cưới
+
+  albumId       String?
+  album         Album?   @relation(fields: [albumId], references: [id], onDelete: SetNull)
+
+  featured      Boolean  @default(true)
+  isFeatured    Boolean  @default(true)
+  orderIndex    Int      @default(0)
+  published     Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isFeatured])
+  @@index([featured])
+  @@index([published])
+  @@index([orderIndex])
+}
+
+// -----------------------------------------------------------------------------
+// 6. BLOG & WEDDING GUIDES (Content Marketing & Long-tail SEO)
+// -----------------------------------------------------------------------------
+model BlogPost {
+  id              String    @id @default(cuid())
+  title           String
+  slug            String    @unique
+  summary         String    @db.Text
+  content         String    @db.Text
+  coverImage      String
+  author          String    @default("PlusMoments Editorial")
+  category        String    @default("Cẩm nang cưới")
+  readingMinutes  Int       @default(4)
+  views           Int       @default(0)
+  published       Boolean   @default(true)
+  publishedAt     DateTime  @default(now())
+
+  metaTitle       String?
+  metaDescription String?
+  keywords        String[]  @default([])
+  relatedAlbumIds String[]  @default([])
+  isAutoGenerated Boolean   @default(false)
+  indexStatus     String?   @default("PENDING") // "PENDING" | "INDEX_REQUESTED" | "ERROR"
+  lastIndexedAt   DateTime?
+
+  packageId       String?
+  package         ServicePackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+
+  authorId        String?
+  authorUser      AdminUser?      @relation("UserPosts", fields: [authorId], references: [id], onDelete: SetNull)
+
+  images          PostImage[]
+  galleryImages   Json?       // Fallback JSON array of [{ id, url, alt, caption, orderIndex }]
+  videoLinks      Json?
+
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([slug])
+  @@index([published])
+  @@index([publishedAt])
+  @@index([isAutoGenerated])
+  @@index([packageId])
+  @@index([authorId])
+}
+
+model PostImage {
+  id         String   @id @default(cuid())
+  postId     String
+  post       BlogPost @relation(fields: [postId], references: [id], onDelete: Cascade)
+  url        String
+  alt        String?
+  caption    String?
+  orderIndex Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([postId])
+  @@index([orderIndex])
+}
+
+// -----------------------------------------------------------------------------
+// 7. HOME PAGE CONFIGURATION (Hero, Banner, Stats & Story)
+// -----------------------------------------------------------------------------
+model HomePageConfig {
+  id                   String   @id @default("default")
+  heroBadge            String   @default("Luxury Wedding Photography & Cinematic Art")
+  heroTitle            String   @default("Nơi Tình Yêu Trở Thành Tác Phẩm Nghệ Thuật")
+  heroSubtitle         String   @db.Text @default("PlusMoments không đơn thuần chụp lại những tư thế, chúng tôi lưu giữ ánh nhìn say đắm, những cái ôm siết chặt và rung cảm thuần khiết nhất của hai bạn trong từng khung hình điện ảnh.")
+  heroBannerImage      String   @default("")
+  heroFloatingImages   Json?    @default("[]")
+  statsJson            String   @db.Text @default("[]")
+  philosophyTitle      String   @default("Nghệ Thuật Của Những Rung Cảm")
+  philosophyText       String?  @db.Text @default("Chúng tôi không tìm kiếm sự hoàn hảo của những bức tượng sáp. Chúng tôi đi tìm giọt nước mắt hạnh phúc của người cha, ánh mắt rung rinh của chú rể và nụ cười rạng ngời của cô dâu trong khoảnh khắc thiêng liêng nhất cuộc đời.")
+  
+  // Testimonials Section Settings
+  showTestimonials     Boolean  @default(true)
+  testimonialsTitle    String   @default("Cảm Xúc Của Các Dâu Rể")
+  testimonialsSubtitle String   @db.Text @default("Hạnh phúc của bạn chính là niềm tự hào lớn nhất của ekip sáng tạo PlusMoments")
+
+  updatedAt            DateTime @updatedAt
+  createdAt            DateTime @default(now())
+}
+
+// -----------------------------------------------------------------------------
+// 8. STUDIO LOCATIONS (Chi Nhánh & Bản Đồ)
+// -----------------------------------------------------------------------------
+model StudioLocation {
+  id              String   @id @default(cuid())
+  name            String   // "Studio Flagship Phú Nhuận"
+  address         String   // Địa chỉ chi nhánh Studio
+  hotline         String   @default("0901577993")
+  hotlineDisplay  String   @default("0901 577 993")
+  email           String?  @default("contact@plusmoments.vn")
+  googleMapsUrl   String?  @default("https://maps.google.com")
+  googleMapsEmbed String?  @db.Text
+  openingHours    String   @default("09:00 - 21:00 hàng ngày")
+  isHeadquarter   Boolean  @default(false)
+  orderIndex      Int      @default(0)
+  published       Boolean  @default(true)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([orderIndex])
+  @@index([published])
+}
+
+
+
+// -----------------------------------------------------------------------------
+// 10. NOTIFICATION SETTINGS (Telegram Bot, Email & Webhooks)
+// -----------------------------------------------------------------------------
+model NotificationSetting {
+  id                       String   @id @default("default")
+  telegramEnabled          Boolean  @default(false)
+  telegramBotToken         String?  @default("")
+  telegramChatId           String?  @default("")
+  emailNotificationEnabled Boolean  @default(true)
+  adminReceiverEmail       String?  @default("contact@plusmoments.vn")
+  zaloWebhookUrl           String?  @default("")
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// 11. MEDIA FOLDERS & ASSETS MANAGEMENT
+// -----------------------------------------------------------------------------
+model MediaFolder {
+  id        String      @id @default(cuid())
+  name      String      // Tên thư mục: "Pre-wedding Đà Lạt Trí & Hà"
+  slug      String      @unique // "pre-wedding-da-lat-tri-ha"
+  files     MediaFile[]
+  createdAt DateTime    @default(now())
+  updatedAt DateTime    @updatedAt
+
+  @@index([slug])
+}
+
+model MediaFile {
+  id            String       @id @default(cuid())
+  name          String       // Tên file ảnh
+  url           String       // Đường dẫn /uploads/...
+  size          Int          // Bytes
+  format        String       @default("WEBP")
+  width         Int?
+  height        Int?
+  folderId      String?
+  folder        MediaFolder? @relation(fields: [folderId], references: [id], onDelete: Cascade)
+
+  // Chunk ngữ cảnh thị giác do AI phân tích và lưu cache
+  aiContextChunk Json?      // { visualDescription, mainSubject, colorMood, suggestedAlt, tags: [] }
+
+  // Trạng thái Chunk ngữ cảnh & Pinecone Vector Sync
+  isChunked       Boolean      @default(false)
+  chunkStatus     String       @default("NOT_CHUNKED") // "NOT_CHUNKED" | "PROCESSING" | "CHUNKED" | "FAILED"
+  chunkTitle      String?      // Tên cụm/chunk: "Lễ Gia Tiên Truyền Thống", "Váy Cưới & Phụ Kiện", v.v.
+  chunkGroup      String?      // Alias nhóm phân loại
+  aiContext       String?      @db.Text // Mô tả chi tiết ngữ cảnh thị giác do AI phân tích
+  chunkSummary     String?      @db.Text // Tóm tắt ngữ cảnh 3 lớp (Bối cảnh, Cảm xúc, Ánh sáng)
+  semanticChunks   Json?        // { exactDescription, mainSubjects, contextCategory, shotRole, aestheticScore, isAdWorthy, semanticTags: [] }
+  mainSubjects     String?      // "COUPLE" | "BRIDE_SOLO" | "GROOM_SOLO" | "FAMILY_GUESTS" | "BRIDESMAIDS_GROOMSMEN" | "DETAIL_OBJECT" | "VENUE"
+  contextCategory  String?      // "LE_GIA_TIEN" | "TIEC_CUOI" | "PRE_WEDDING_STUDIO" | "PRE_WEDDING_OUTDOOR" | "HAU_TRUONG"
+  shotRole         String?      // "HERO_PORTRAIT" | "EMOTIONAL_MOMENT" | "CLOSEUP_DETAIL" | "WIDE_ATMOSPHERE"
+  aestheticScore   Int          @default(0) // Thang điểm thẩm mỹ & thu hút 1-100
+  isAdWorthy       Boolean      @default(false) // CHỈ true khi ảnh sắc nét, thần thái sang trọng, nhân vật chính Cô Dâu/Chú Rể
+  isBestHero       Boolean      @default(false) // Cờ Ảnh Đẹp Nhất / Hero Shot cho Ads & Auto-Post
+  pineconeSynced   Boolean      @default(false) // Đã đồng bộ vector lên Pinecone
+  usedInPostCount  Int          @default(0) // Tổng số lần ảnh đã được đưa vào bài đăng Fanpage hoặc Ads
+  lastUsedInPostAt DateTime?    // Thời điểm gần nhất ảnh được chọn/đăng
+
+  uploadedById  String?
+  uploadedBy    AdminUser?   @relation("UserMedia", fields: [uploadedById], references: [id], onDelete: SetNull)
+
+  // Nhận diện chống trùng lặp từ Google Drive
+  driveFileId   String?      @unique // ID duy nhất của file trên Google Drive
+  md5Checksum   String?               // Hash kiểm tra toàn vẹn nội dung từ Google Drive
+
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  @@index([folderId])
+  @@index([url])
+  @@index([createdAt])
+  @@index([isChunked])
+  @@index([chunkStatus])
+  @@index([isBestHero, aestheticScore])
+  @@index([pineconeSynced])
+  @@index([driveFileId])
+  @@index([md5Checksum])
+  @@index([uploadedById])
+}
+
+// -----------------------------------------------------------------------------
+// 12. DYNAMIC TAXONOMIES (Concepts, Categories & Classifications)
+// -----------------------------------------------------------------------------
+model AlbumConcept {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model BlogCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model ServiceCategory {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  slug      String   @unique
+  order     Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+// -----------------------------------------------------------------------------
+// 13. AUTOMATED ORDERS & VIETQR PAYMENT SESSIONS
+// -----------------------------------------------------------------------------
+enum OrderStatus {
+  PENDING
+  PAID
+  IN_PROGRESS
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum DeliveryStatus {
+  PREPARING
+  PRINTING_PACKING
+  SHIPPING
+  DELIVERED
+}
+
+enum VoucherDiscountType {
+  PERCENT
+  FIXED
+}
+
+model Voucher {
+  id                String              @id @default(cuid())
+  code              String              @unique
+  description       String?
+  discountType      VoucherDiscountType @default(PERCENT)
+  discountValue     Int
+  minOrderAmount    Int                 @default(0)
+  maxDiscountAmount Int?
+  startDate         DateTime
+  endDate           DateTime
+  usageLimit        Int                 @default(100)
+  usedCount         Int                 @default(0)
+  applicableTo      String?             @default("ALL")
+  isActive          Boolean             @default(true)
+  orders            Order[]
+  createdAt         DateTime            @default(now())
+  updatedAt         DateTime            @updatedAt
+
+  @@index([code])
+  @@index([isActive, endDate])
+}
+
+model Customer {
+  id           String          @id @default(cuid())
+  fullName     String
+  email        String          @unique
+  phone        String
+  passwordHash String
+  weddingDate  String?
+  address      String?
+  orders       Order[]
+  reviews      PackageReview[]
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  @@index([email])
+  @@index([phone])
+}
+
+model PackageReview {
+  id          String         @id @default(cuid())
+  packageId   String
+  package     ServicePackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+  customerId  String?
+  customer    Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  authorName  String
+  authorEmail String?
+  rating      Int            @default(5)
+  comment     String         @db.Text
+  isApproved  Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  @@index([packageId, isApproved])
+  @@index([createdAt])
+}
+
+enum PaymentProvider {
+  SEPAY
+  CASSO
+  PAYOS
+  VNPAY
+  MOMO
+  MANUAL
+}
+
+enum PaymentTxStatus {
+  MATCHED
+  UNMATCHED
+  FAILED
+}
+
+model Order {
+  id              String          @id @default(cuid())
+  orderCode       String          @unique // Mã đơn dạng PM10234
+  paymentCode     String?         @unique // Mã thanh toán ngắn không dấu duy nhất cho VietQR (VD: PM839201)
+  customerId      String?
+  customer        Customer?       @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  customerName    String
+  customerEmail   String
+  customerPhone   String
+  weddingDate     String?
+  packageId       String?
+  package         ServicePackage? @relation(fields: [packageId], references: [id], onDelete: SetNull)
+  packageName     String
+  amount          Int             // Số tiền cần đặt cọc / thanh toán
+  paidAmount      Int             @default(0) // Tổng số tiền thực tế khách đã thanh toán thành công
+  voucherId       String?
+  voucher         Voucher?        @relation(fields: [voucherId], references: [id], onDelete: SetNull)
+  voucherCode     String?
+  discountAmount  Int             @default(0)
+  status          OrderStatus     @default(PENDING) // PENDING, PAID, IN_PROGRESS, COMPLETED, FAILED, CANCELLED
+  paymentStatus   String          @default("UNPAID") // UNPAID, PARTIAL, PAID, OVERPAID, REFUNDED
+  paymentMethod   String          @default("VIETQR_SEPAY") // VIETQR_SEPAY, VIETQR_CASSO, PAYOS, VNPAY, MOMO, MANUAL
+  transactionId   String?         // Mã giao dịch ngân hàng / Cổng thanh toán gần nhất
+  paymentSignature String?        // Chữ ký xác thực Callback / IPN
+  paidAt          DateTime?
+  notes           String?         @db.Text
+
+  // Shipping & On-location Travel Surcharge
+  shippingProvince String?
+  shippingDistrict String?
+  shippingAddress  String?
+  shippingFee      Int            @default(0)
+  deliveryStatus   DeliveryStatus @default(PREPARING)
+
+  // Add-on Calculator & Multi-Item Cart Breakdown
+  basePrice           Int?        // Giá gói cơ bản ban đầu
+  totalEstimatedPrice Int?        // Tổng dự toán trọn gói (Gói + Addons)
+  selectedAddons      Json?       // Mảng chi tiết Addons [{ id, name, price, quantity, unit }]
+  items               Json?       // Mảng chi tiết các gói/dịch vụ trong giỏ [{ id, type, name, slug, price, quantity, coverImage }]
+
+  transactions    PaymentTransaction[]
+
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  @@index([orderCode])
+  @@index([paymentCode])
+  @@index([customerId])
+  @@index([customerEmail])
+  @@index([status])
+  @@index([paymentStatus])
+}
+
+model PaymentTransaction {
+  id                   String          @id @default(cuid())
+  orderId              String?
+  order                Order?          @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  provider             PaymentProvider
+  gatewayTransactionId String          @unique // Khóa cứng chống cộng tiền 2 lần khi webhook/IPN gửi lặp
+  amount               Int
+  transferContent      String?         @db.Text
+  status               PaymentTxStatus @default(UNMATCHED) // MATCHED | UNMATCHED | FAILED
+  rawPayload           Json
+  verifiedAt           DateTime        @default(now())
+  createdAt            DateTime        @default(now())
+
+  @@index([orderId])
+  @@index([provider])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 12. PRICING FAQS (Câu Hỏi Thường Gặp Bảng Giá)
+// -----------------------------------------------------------------------------
+model PricingFaq {
+  id        String   @id @default(cuid())
+  question  String   @db.Text
+  answer    String   @db.Text
+  order     Int      @default(0)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([order])
+  @@index([isActive])
+}
+
+// -----------------------------------------------------------------------------
+// 14. PACKAGE ADDONS (Dịch Vụ Cộng Thêm & Dự Toán Gói Chụp)
+// -----------------------------------------------------------------------------
+model PackageAddon {
+  id            String   @id @default(cuid())
+  name          String   // Tên dịch vụ cộng thêm: "Quay Flycam 4K ngoại cảnh", "Thêm 1 ngày chụp tiệc"
+  description   String?  // Mô tả ngắn 1 dòng
+  price         Int      // Số tiền VNĐ
+  unit          String   @default("/ buổi") // "/ buổi", "/ ngày", "/ bộ", "/ người", "/ cuốn"
+  allowQuantity Boolean  @default(false)
+  isActive      Boolean  @default(true)
+  orderIndex    Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isActive])
+  @@index([orderIndex])
+}
+
+// -----------------------------------------------------------------------------
+// 15. CLIENT PROOFING GALLERIES (Cổng Trả Ảnh & Chọn Ảnh In Riêng Tư)
+// -----------------------------------------------------------------------------
+model ClientGallery {
+  id                    String    @id @default(cuid())
+  code                  String    @unique // Slug đường dẫn riêng, vd: "minh-phuong-hoang-nam"
+  pinCode               String    // Mã PIN 4-6 chữ số bảo vệ quyền riêng tư
+  coupleName            String    // Tên dâu rể
+  shootDate             String?   // Ngày chụp / Ngày cưới
+  deliveryType          String    @default("PRE_EDIT") // "PRE_EDIT" (Trả ảnh trước chỉnh sửa - Chọn ảnh) | "POST_EDIT" (Trả ảnh sau chỉnh sửa - Tự lưu Kho Media & AI Chunks)
+  autoIngestToMedia     Boolean   @default(false) // Mặc định true với luồng POST_EDIT: tự lưu Kho Media & tự chạy AI Vision Chunks
+  mediaSyncStatus       String    @default("NONE") // "NONE" | "SYNCING" | "SYNCED" | "PARTIAL" | "FAILED"
+  mediaSyncedFolderId   String?   // ID thư mục MediaFolder đích trong Kho Media
+  mediaSyncedFolderSlug String?   // Slug thư mục MediaFolder đích trong Kho Media
+  mediaSyncedCount      Int       @default(0) // Số ảnh đã tự động lưu vào Kho Media
+  mediaSyncError        String?   @db.Text // Ghi chú lỗi đồng bộ nếu có
+  mediaSyncedAt         DateTime? // Thời điểm hoàn tất đồng bộ vào Kho Media
+  sourceType            String    @default("MEDIA_FOLDER") // "MEDIA_FOLDER" | "GOOGLE_DRIVE"
+  folderSlug            String    @default("") // Liên kết thư mục trong Kho Media nội bộ
+  driveFolderUrl        String?   // Link thư mục Google Drive
+  driveFolderId         String?   // ID thư mục Google Drive đã trích xuất
+  drivePhotosJson       String?   @db.Text // Danh sách ảnh quét từ Google Drive [{ id, fileName, url, thumbUrl, smallUrl, sizeBytes }]
+  studioMessage         String?   @db.Text // Lời nhắn của Studio gửi dâu rể
+  coverImage            String?   // Ảnh bìa màn hình khóa PIN
+  maxRetouch            Int       @default(60) // Hạn mức số ảnh chọn Chỉnh Ảnh (Retouch)
+  maxPhotobook          Int       @default(40) // Hạn mức số ảnh chọn in Photobook
+  maxPortrait           Int       @default(2)  // Legacy field (deprecated, replaced by maxRetouch)
+  allowDownload         Boolean   @default(true) // Cho phép khách tải ảnh gốc / ZIP
+  status                String    @default("OPEN") // "OPEN" (Đang chọn) | "SUBMITTED" (Khách đã chốt) | "COMPLETED" (Đã bàn giao xong)
+  selectionsJson        String    @default("{}") @db.Text // Lưu JSON map theo tên file: { "img01.webp": { photobook: true, portrait: false, note: "..." } }
+  clientNote            String?   @db.Text // Lời nhắn chung của dâu rể khi bấm chốt danh sách
+  submittedAt           DateTime?
+  expiresAt             DateTime?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([code])
+  @@index([status])
+  @@index([deliveryType])
+}
+
+// -----------------------------------------------------------------------------
+// 16. DIGITAL WEDDING INVITATIONS (Nền Tảng Thiệp Cưới Điện Tử Cá Nhân Hóa)
+// -----------------------------------------------------------------------------
+model WeddingInvitation {
+  id               String           @id @default(cuid())
+  slug             String           @unique // Ví dụ "minh-trung-thanh-thao" hoặc "mau-thiep-vogue-editorial"
+  templateId       String           @default("silk-champagne") // 10 Bespoke Templates: noir-photobooth | silk-champagne | imperial-crimson | noir-velvet | botanical-garden | vogue-editorial | indochine-heritage | coastal-pearl | vintage-film | blush-silk
+  themeColor       String           @default("#A68256")
+  groomName        String
+  brideName        String
+  groomParents     String?
+  brideParents     String?
+  groomImage       String?          // URL ảnh chân dung Chú Rể
+  brideImage       String?          // URL ảnh chân dung Cô Dâu
+  groomBio         String?          // Lời giới thiệu ngắn / danh xưng Chú Rể
+  brideBio         String?          // Lời giới thiệu ngắn / danh xưng Cô Dâu
+  ceremonyDate     DateTime
+  ceremonyTimeText String?          // Ví dụ "11:00 — Thứ Bảy, 20.12.2026"
+  venueName        String
+  venueAddress     String
+  googleMapsUrl    String?
+  storyTitle       String?
+  storyText        String?          @db.Text
+  coverImage       String
+  galleryImages    Json             // Mảng object: [{ id, url, width, height, orientation: 'portrait' | 'landscape', caption? }]
+  musicPreset      String           @default("romantic-piano") // romantic-piano | acoustic-love | cinematic-orchestral | gentle-strings
+  musicUrl         String?          // Link nhạc nền MP3 tùy chỉnh (tùy chọn)
+  fontFamily       String?          @default("cormorant")
+  bankQrImage      String?
+  bankInfoText     String?
+  bankId           String?          // Mã ngân hàng VietQR Nhà Trai / Chính (VCB, TCB, MB, ACB, ...)
+  bankAccount      String?          // Số tài khoản ngân hàng Nhà Trai / Chính
+  bankOwner        String?          // Tên chủ tài khoản Nhà Trai / Chính
+  brideBankId      String?          // Mã ngân hàng VietQR Nhà Gái / Cô Dâu
+  brideBankAccount String?          // Số tài khoản ngân hàng Nhà Gái / Cô Dâu
+  brideBankOwner   String?          // Tên chủ tài khoản Nhà Gái / Cô Dâu
+  brideBankQrImage String?          // Ảnh QR mừng cưới Nhà Gái / Cô Dâu
+  giftAmount       Int?             // Số tiền mừng cưới mặc định (VNĐ)
+  giftMessage      String?          // Lời chúc chuyển khoản mặc định
+  editPasscode     String           // Mã PIN 6 số để cặp đôi quay lại chỉnh sửa thiệp
+  isPublished      Boolean          @default(true)
+  isShowcase       Boolean          @default(false) // true cho 10 thiệp mẫu công khai (mau-thiep-*)
+  allowIndex       Boolean          @default(false) // Bảo vệ riêng tư thiệp khách (noindex mặc định); true cho thiệp mẫu / admin bật SEO Index
+  viewCount        Int              @default(0)
+  rsvps            InvitationRsvp[]
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  @@index([slug])
+  @@index([templateId])
+  @@index([isPublished])
+  @@index([isShowcase])
+  @@index([allowIndex])
+}
+
+model InvitationRsvp {
+  id           String            @id @default(cuid())
+  invitationId String
+  invitation   WeddingInvitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  guestName    String
+  attendance   String            @default("ATTENDING") // ATTENDING | DECLINED
+  guestCount   Int               @default(1)
+  side         String            @default("BOTH") // GROOM | BRIDE | BOTH
+  wishMessage  String?           @db.Text
+  createdAt    DateTime          @default(now())
+
+  @@index([invitationId])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 17. DAILY FACEBOOK FANPAGE AUTO-POSTING ENGINE (AUTOPILOT)
+// -----------------------------------------------------------------------------
+model SocialAutoConfig {
+  id                  String   @id @default("default")
+  isEnabled           Boolean  @default(true)
+  postsPerDay         Int      @default(3)
+  scheduleTimes       String[] @default(["08:30", "13:30", "20:00"])
+  autoPublishToFb     Boolean  @default(false)
+  fbPageId            String?
+  fbAccessToken       String?  @db.Text
+  autoReplyComments   Boolean  @default(false)
+  autoPrivateReply    Boolean  @default(false)
+  webhookVerifyToken  String?
+  fbGroupReaderCookie String?  @db.Text // Read-only Facebook session cookie (FACEBOOK_GROUP_READER_COOKIE)
+  browserIngestKey    String?           // Secret key for 1-click Browser Bookmarklet ingestion
+  updatedAt           DateTime @updatedAt
+}
+
+model ScheduledSocialPost {
+  id           String   @id @default(cuid())
+  albumId      String?
+  albumTitle   String?
+  albumSlug    String?
+  slotIndex    Int      // 1, 2, hoặc 3 trong ngày
+  scheduledFor DateTime
+  caption      String   @db.Text
+  firstComment String?  @db.Text // Bình luận đầu tiên tự động khớp ngữ cảnh từng bài (45–75 từ)
+  imageUrls    String[]
+  chunksUsed   String[] @default([])
+  styleLabel   String?
+  status        String    @default("READY") // "READY" | "PUBLISHED" | "FAILED"
+  fbPostId      String?
+  publishedAt   DateTime?
+  triggerSource String?   @default("CRON") // "CRON" | "MANUAL"
+  errorMessage    String?   @db.Text
+  chunkMatchProof Json?     // Bảng đối chiếu AI <-> Knowledge Chunks cho từng ảnh đã chọn
+  createdAt       DateTime  @default(now())
+
+  @@index([scheduledFor])
+  @@index([publishedAt])
+  @@index([status])
+  @@index([albumId])
+}
+
+// -----------------------------------------------------------------------------
+// 18. DAILY SEO BLOG AUTO-PILOT ENGINE (1 EDITORIAL POST / DAY)
+// -----------------------------------------------------------------------------
+model BlogAutoConfig {
+  id                 String   @id @default("default")
+  isEnabled          Boolean  @default(true)
+  dailyLimit         Int      @default(1) // 1 bài/ngày (09:00) hoặc tối đa 2 bài/ngày (09:00 & 15:00)
+  publishTime        String   @default("09:00") // Giờ Việt Nam UTC+7
+  autoPublish        Boolean  @default(true)    // true = xuất bản công khai, false = lưu nháp chờ duyệt
+  autoShareToFanpage Boolean  @default(true)    // Tự động đẩy bài Blog vào hàng đợi Social Auto-Pilot sau 45 phút
+  targetKeywords     String[] @default(["chụp ảnh cưới", "chụp ảnh cưới cao cấp", "chụp ảnh cưới TPHCM", "kinh nghiệm chụp ảnh cưới", "phóng sự cưới", "studio chụp ảnh cưới đẹp"])
+  updatedAt          DateTime @updatedAt
+}
+
+// -----------------------------------------------------------------------------
+// 19. SITE-WIDE GOOGLE INDEX COVERAGE AUDITOR
+// -----------------------------------------------------------------------------
+model UrlIndexStatus {
+  id                String    @id @default(cuid())
+  url               String    @unique
+  category          String    // "CORE" | "ALBUM" | "BLOG" | "INVITATION"
+  title             String
+  isIndexed         Boolean   @default(false)
+  verdict           String?   // "PASS" | "NEUTRAL" | "FAIL" | "UNKNOWN"
+  coverageState     String?   // Mô tả chi tiết từ Google Search Console
+  userCanonical     String?
+  googleCanonical   String?
+  canonicalMismatch Boolean   @default(false)
+  lastCrawlTime     DateTime?
+  lastCheckedAt     DateTime?
+  lastRequestedAt   DateTime?
+  updatedAt         DateTime  @updatedAt
+
+  @@index([category])
+  @@index([isIndexed])
+  @@index([verdict])
+}
+
+// -----------------------------------------------------------------------------
+// 20. WEDDING DEMAND CALENDAR (LỊCH ĐỎ - LỊCH XANH OVERRIDES)
+// -----------------------------------------------------------------------------
+model CalendarDayOverride {
+  id          String   @id @default(cuid())
+  dateKey     String   @unique // Định dạng "YYYY-MM-DD", VD: "2026-12-12"
+  demandLevel String   // "HIGH" | "MEDIUM" | "LOW" | "FULL"
+  customLabel String?  // VD: "Ngày Đại Cát • Cưới Hỏi", "Lễ Tình Nhân 14/2", "Đã nhận đủ 3 ekip"
+  maxSlots    Int      @default(3)
+  adminNote   String?  @db.Text
+  updatedAt   DateTime @updatedAt
+
+  @@index([demandLevel])
+}
+
+// -----------------------------------------------------------------------------
+// 21. ADMIN LOGIN AUDIT LOG (EXCLUSIVE SUPER ADMIN "trunglnm")
+// -----------------------------------------------------------------------------
+model LoginLog {
+  id        String     @id @default(cuid())
+  userId    String?
+  user      AdminUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  username  String
+  fullName  String?
+  status    String     // "SUCCESS" | "FAILED_PASSWORD" | "USER_NOT_FOUND" | "BLOCKED"
+  ipAddress String?
+  userAgent String?
+  createdAt DateTime   @default(now())
+
+  @@index([username])
+  @@index([status])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 22. AI SOCIAL COMMENT COPILOT (MONITORED SOURCES & COMMENT OPPORTUNITIES)
+// -----------------------------------------------------------------------------
+model MonitoredSocialSource {
+  id        String   @id @default(cuid())
+  name      String   // Tên Fanpage / Hội nhóm cưới hỏi theo dõi
+  pageUrl   String
+  pageId    String?
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+
+  @@index([isActive])
+}
+
+model SocialCommentOpportunity {
+  id                  String   @id @default(cuid())
+  sourceType          String   // "OWN_PAGE_WEBHOOK" | "EXTERNAL_PAGE_SCAN"
+  sourceName          String
+  postTitle           String?
+  postUrl             String?
+  commentId           String?
+  commenterName       String
+  commentText         String   @db.Text
+  intentCategory      String   // "PRICING" | "CONCEPT_LOCATION" | "AUSPICIOUS_DATE" | "GENERAL"
+  intentScore         Int      // 1-10
+  matchedContentTitle String?
+  matchedContentUrl   String?
+  suggestedReply      String   @db.Text
+  privateReplyText    String?  @db.Text
+  privateReplySent    Boolean  @default(false)
+  status              String   @default("PENDING") // "PENDING" | "REPLIED" | "IGNORED"
+  createdAt           DateTime @default(now())
+
+  @@index([sourceType])
+  @@index([status])
+  @@index([intentScore])
+  @@index([commentId])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 19. META ADS COPILOT (AI CAMPAIGN ARCHITECT & PAUSED-MODE PUBLISHER)
+// -----------------------------------------------------------------------------
+model AdCampaignDraft {
+  id                  String   @id @default(cuid())
+  name                String
+  objective           String   // "MESSENGER_LEADS" | "WEBSITE_TRAFFIC" | "WEBSITE_LEADS"
+  totalBudgetVnd      Int
+  durationDays        Int
+  dailyBudgetVnd      Int
+  packageId           String?
+  packageName         String?
+  destinationUrl      String?
+  imageUrls           String[] @default([])
+  targeting           Json     // { ageMin, ageMax, location, radiusKm, interests[], placements[] }
+  variantA            Json     // { label, primaryText, headline, description, cta }
+  variantB            Json     // { label, primaryText, headline, description, cta }
+  icebreakers         String[] @default([])
+  status              String   @default("DRAFT") // "DRAFT" | "PUSHED_PAUSED" | "FAILED"
+  metaCampaignId      String?
+  metaAdSetId         String?
+  metaAdIds           String[] @default([])
+  metaError           String?  @db.Text
+  aiAdvice            String?  @db.Text
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 23. SEQUENTIAL QUOTA-AWARE AI JOB QUEUE (WAITING_QUOTA ON 429)
+// -----------------------------------------------------------------------------
+model AiJobQueue {
+  id         String    @id @default(cuid())
+  jobType    String    // "MEDIA_CHUNK" | "BLOG_GENERATE" | "SOCIAL_POST_GENERATE" | "ADS_GENERATE"
+  status     String    @default("PENDING") // "PENDING" | "PROCESSING" | "WAITING_QUOTA" | "COMPLETED" | "FAILED"
+  label      String?   // Mô tả dễ đọc cho Admin Dashboard
+  targetId   String?   // ID bài đăng / media / blog tương ứng (nếu có)
+  payload    Json?     // Tham số khôi phục tác vụ khi tự chạy lại
+  retryAfter DateTime? // Thời điểm được phép chạy lại sau 429 Quota Exceeded
+  lastError  String?   @db.Text
+  modelUsed  String?   // Model Gemini thực tế đã xử lý tác vụ
+  durationMs Int?      // Thời gian xử lý (ms)
+  attempts   Int       @default(0)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([status, retryAfter])
+  @@index([jobType, status])
+  @@index([createdAt])
+}
+
+// -----------------------------------------------------------------------------
+// 24. NEXTAUTH / OAUTH 2.0 USER MANAGEMENT (GOOGLE & FACEBOOK)
+// -----------------------------------------------------------------------------
+enum UserRole {
+  USER
+  ADMIN
+  SUPER_ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+  role          UserRole  @default(USER)
+  isActive      Boolean   @default(true)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+
+  @@index([email])
+  @@index([role])
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+
+
+
+
+

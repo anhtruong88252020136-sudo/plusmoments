@@ -1,0 +1,366 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
+import { motion } from 'framer-motion';
+import { EditorialReveal } from '@/components/ui/EditorialReveal';
+import { LUXURY_EASE, LUXURY_VIEWPORT } from '@/lib/motion-tokens';
+import {
+  Maximize2,
+  Heart,
+  Aperture,
+  Columns,
+  Grid3X3,
+  Layers,
+} from 'lucide-react';
+
+const GalleryLightboxModal = dynamic(
+  () => import('./GalleryLightboxModal'),
+  { ssr: false }
+);
+
+export interface GalleryMediaItem {
+  id: string;
+  url: string;
+  altText?: string | null;
+  caption?: string | null;
+  width?: number | null;
+  height?: number | null;
+  blurDataUrl?: string | null;
+  orientation?: 'landscape' | 'portrait';
+}
+
+interface AlbumMasonryGalleryProps {
+  media: GalleryMediaItem[];
+  albumTitle: string;
+}
+
+export function AlbumMasonryGallery({
+  media,
+  albumTitle,
+}: AlbumMasonryGalleryProps) {
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [likedPhotos, setLikedPhotos] = useState<Record<string, boolean>>({});
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [viewFilter, setViewFilter] = useState<'all' | 'portrait' | 'landscape'>('all');
+
+  const validMedia: GalleryMediaItem[] = useMemo(() => {
+    return (media || [])
+      .filter((item) => Boolean(item && item.url && item.url.trim().length > 0))
+      .map((item) => {
+        const orientation: 'portrait' | 'landscape' =
+          item.orientation ||
+          (item.width && item.height && item.height > item.width ? 'portrait' : 'landscape');
+        return {
+          ...item,
+          orientation,
+        };
+      });
+  }, [media]);
+
+  // Split into indexed landscape and portrait lists
+  const landscapeItems = useMemo(
+    () =>
+      validMedia
+        .map((item, originalIndex) => ({ item, originalIndex }))
+        .filter((entry) => entry.item.orientation === 'landscape'),
+    [validMedia]
+  );
+
+  const portraitItems = useMemo(
+    () =>
+      validMedia
+        .map((item, originalIndex) => ({ item, originalIndex }))
+        .filter((entry) => entry.item.orientation === 'portrait'),
+    [validMedia]
+  );
+
+  // Load liked photos from localStorage on mount
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('pm_liked_photos');
+      if (saved) {
+        setLikedPhotos(JSON.parse(saved));
+      }
+    } catch {}
+  }, []);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    setTimeout(() => setToastMessage(null), 2500);
+  };
+
+  const toggleLikePhoto = (photoId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setLikedPhotos((prev) => {
+      const next = { ...prev, [photoId]: !prev[photoId] };
+      try {
+        localStorage.setItem('pm_liked_photos', JSON.stringify(next));
+      } catch {}
+      if (next[photoId]) {
+        showToast('❤️ Đã lưu góc ảnh cưới vào Concept Yêu Thích!');
+      } else {
+        showToast('Đã xóa khỏi Concept Yêu Thích');
+      }
+      return next;
+    });
+  };
+
+  const handleOpenLightbox = (originalIndex: number) => {
+    setSelectedIndex(originalIndex);
+  };
+
+  const handleCloseLightbox = () => {
+    setSelectedIndex(null);
+  };
+
+  if (!media || media.length === 0) {
+    return null;
+  }
+
+  const currentItem = selectedIndex !== null ? validMedia[selectedIndex] : null;
+  const isCurrentLiked = currentItem ? Boolean(likedPhotos[currentItem.id]) : false;
+
+  // Single Photo Card Render Component (Natural uncropped aspect ratio w-full h-auto)
+  const renderPhotoCard = (
+    item: GalleryMediaItem,
+    originalIndex: number,
+    _aspectClass: string
+  ) => {
+    const isLiked = Boolean(likedPhotos[item.id]);
+
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: 20, scale: 0.98 }}
+        whileInView={{ opacity: 1, y: 0, scale: 1 }}
+        viewport={LUXURY_VIEWPORT}
+        transition={{
+          duration: 0.75,
+          delay: (originalIndex % 3) * 0.06,
+          ease: LUXURY_EASE,
+        }}
+        onClick={() => handleOpenLightbox(originalIndex)}
+        onContextMenu={(e) => e.preventDefault()}
+        onDragStart={(e) => e.preventDefault()}
+        className="overflow-hidden rounded-sm bg-[#F3EDE4] border border-[#A68256]/20 hover:border-[#A68256]/50 shadow-[0_6px_22px_rgba(28,25,23,0.04)] hover:shadow-[0_14px_36px_rgba(28,25,23,0.1)] group transition-all duration-500 relative w-full cursor-pointer select-none"
+      >
+        <img
+          src={item.url}
+          alt={item.altText || `${albumTitle} - Ảnh cưới ${originalIndex + 1}`}
+          width={item.width || undefined}
+          height={item.height || undefined}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          className="w-full h-auto block pointer-events-none select-none group-hover:scale-[1.02] transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        />
+
+        {/* Subtle luxury watermark */}
+        <div
+          className="absolute bottom-3 right-3 z-15 pointer-events-none select-none px-2.5 py-1 rounded-sm bg-black/35 backdrop-blur-xs text-[10px] tracking-widest uppercase font-serif text-white/80 border border-white/10"
+          aria-hidden="true"
+        >
+          PlusMoments Photography
+        </div>
+
+        {/* Heart Button on Top-Right Corner (compact, subtle, never blocks head/face) */}
+        <button
+          type="button"
+          aria-label="Lưu concept yêu thích"
+          onClick={(e) => toggleLikePhoto(item.id, e)}
+          className="absolute top-2.5 right-2.5 z-20 w-7 h-7 md:w-8 md:h-8 rounded-full bg-black/35 hover:bg-black/60 backdrop-blur-xs flex items-center justify-center transition-all active:scale-90 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#C5A880] focus-visible:ring-offset-2"
+        >
+          <Heart
+            className={`w-3.5 h-3.5 transition-colors ${
+              isLiked ? 'fill-rose-500 text-rose-500' : 'text-white/90'
+            }`}
+          />
+        </button>
+
+        {/* Hover overlay hint */}
+        <div className="absolute inset-0 z-10 bg-[#181512]/25 opacity-0 group-hover:opacity-100 transition-opacity duration-300 flex items-center justify-center pointer-events-none">
+          <span className="p-3 bg-[#FAF7F2]/90 backdrop-blur-xs text-[#1C1917] rounded-full shadow-lg transform translate-y-2 group-hover:translate-y-0 transition-transform duration-300">
+            <Maximize2 className="w-4 h-4 text-[#A68256]" />
+          </span>
+        </div>
+
+        {/* Optional Caption */}
+        {item.caption && (
+          <div className="absolute inset-x-0 bottom-0 p-3 bg-gradient-to-t from-black/80 via-black/40 to-transparent z-25 text-white text-xs pointer-events-none">
+            <p className="font-serif italic line-clamp-1 drop-shadow-sm">
+              {item.caption}
+            </p>
+          </div>
+        )}
+      </motion.div>
+    );
+  };
+
+  // Landscape Layout: If odd count, index 0 is full-width hero (16:9), remaining are pairs (3:2)
+  const isLandscapeOdd = landscapeItems.length % 2 === 1;
+
+  return (
+    <div className="space-y-8 sm:space-y-12">
+      {/* MOBILE QUICK ACTION: Slide Story / View Fullscreen Button */}
+      <div className="md:hidden flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => handleOpenLightbox(0)}
+          className="w-full py-3 px-4 rounded-2xl bg-charcoal-900 text-amber-200 text-xs font-semibold uppercase tracking-wider flex items-center justify-center gap-2 shadow-luxury active:scale-95 transition-all cursor-pointer"
+        >
+          <Aperture className="w-4 h-4 text-amber-300" />
+          <span>Vuốt Xem Toàn Màn Hình (Story/Carousel)</span>
+        </button>
+      </div>
+
+      {/* ORIENTATION FILTER TABS (Only show when album has both portrait & landscape) */}
+      {portraitItems.length > 0 && landscapeItems.length > 0 && (
+        <div className="flex items-center justify-center sm:justify-start gap-2 pt-1 pb-2">
+          <button
+            type="button"
+            onClick={() => setViewFilter('all')}
+            className={`px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+              viewFilter === 'all'
+                ? 'bg-charcoal-900 text-white shadow-xs font-semibold'
+                : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70 border border-stone-200/60'
+            }`}
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Tất Cả ({validMedia.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewFilter('landscape')}
+            className={`px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+              viewFilter === 'landscape'
+                ? 'bg-charcoal-900 text-white shadow-xs font-semibold'
+                : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70 border border-stone-200/60'
+            }`}
+          >
+            <Grid3X3 className="w-3.5 h-3.5" />
+            <span>Ảnh Ngang ({landscapeItems.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setViewFilter('portrait')}
+            className={`px-4 py-2 rounded-full text-xs font-medium transition-all cursor-pointer flex items-center gap-1.5 ${
+              viewFilter === 'portrait'
+                ? 'bg-charcoal-900 text-white shadow-xs font-semibold'
+                : 'bg-stone-100 text-stone-600 hover:bg-stone-200/70 border border-stone-200/60'
+            }`}
+          >
+            <Columns className="w-3.5 h-3.5" />
+            <span>Ảnh Đứng / Dọc ({portraitItems.length})</span>
+          </button>
+        </div>
+      )}
+
+      {/* =========================================================================
+          1. KHU VỰC ẢNH NGANG (LANDSCAPE GALLERY - ROW-BALANCED 100% WIDTH)
+      ========================================================================= */}
+      {(viewFilter === 'all' || viewFilter === 'landscape') && landscapeItems.length > 0 && (
+        <section className="space-y-4">
+          {viewFilter === 'all' && portraitItems.length > 0 && (
+            <div className="flex items-center justify-between border-b border-stone-200/80 pb-3">
+              <div className="flex items-center gap-2">
+                <Aperture className="w-4 h-4 text-luxury-600" />
+                <h3 className="font-serif text-lg sm:text-xl font-light text-charcoal-900">
+                  Góc Máy Toàn Cảnh & Điện Ảnh
+                </h3>
+              </div>
+              <span className="text-xs font-mono text-stone-500">
+                {landscapeItems.length} tác phẩm
+              </span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:gap-6 [overflow-anchor:none]">
+            {landscapeItems.map(({ item, originalIndex }, idx) => {
+              const isHero = isLandscapeOdd && idx === 0;
+              const aspectClass = isHero ? 'aspect-[16/9]' : 'aspect-[3/2]';
+
+              return (
+                <EditorialReveal
+                  key={item.id}
+                  delay={(idx % 2) * 80}
+                  className={isHero ? 'md:col-span-2' : ''}
+                >
+                  {renderPhotoCard(item, originalIndex, aspectClass)}
+                </EditorialReveal>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =========================================================================
+          2. KHU VỰC ẢNH DỌC (PORTRAIT GALLERY - ZERO-GAP EDITORIAL GRID)
+      ========================================================================= */}
+      {(viewFilter === 'all' || viewFilter === 'portrait') && portraitItems.length > 0 && (
+        <section className="space-y-4">
+          {viewFilter === 'all' && landscapeItems.length > 0 && (
+            <div className="flex items-center justify-between border-b border-stone-200/80 pb-3 pt-4">
+              <div className="flex items-center gap-2">
+                <Aperture className="w-4 h-4 text-luxury-600" />
+                <h3 className="font-serif text-lg sm:text-xl font-light text-charcoal-900">
+                  Chân Dung Nghệ Thuật & Cảm Xúc
+                </h3>
+              </div>
+              <span className="text-xs font-mono text-stone-500">
+                {portraitItems.length} tác phẩm
+              </span>
+            </div>
+          )}
+
+          {/* Zero-Gap Editorial Grid: 2 columns on Mobile (< md), 3 columns on Desktop (>= md) */}
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-3 md:gap-5 [overflow-anchor:none]">
+            {portraitItems.map(({ item, originalIndex }, idx) => {
+              const isLast = idx === portraitItems.length - 1;
+              // When odd count on mobile 2-column grid, expand last item to 2 columns (aspect 4/5)
+              const isMobileOddLast = isLast && portraitItems.length % 2 !== 0;
+              const aspectClass = isMobileOddLast
+                ? 'aspect-[4/5] md:aspect-[3/4]'
+                : 'aspect-[3/4]';
+
+              return (
+                <EditorialReveal
+                  key={item.id}
+                  delay={(idx % 3) * 60}
+                  className={`h-full ${isMobileOddLast ? 'col-span-2 md:col-span-1' : ''}`}
+                >
+                  {renderPhotoCard(item, originalIndex, aspectClass)}
+                </EditorialReveal>
+              );
+            })}
+          </div>
+        </section>
+      )}
+
+      {/* =========================================================================
+          FULLSCREEN MOBILE-FIRST LIGHTBOX (Lazy dynamic chunk, only loaded on click)
+      ========================================================================= */}
+      {selectedIndex !== null && (
+        <GalleryLightboxModal
+          selectedIndex={selectedIndex}
+          validMedia={validMedia}
+          albumTitle={albumTitle}
+          isCurrentLiked={isCurrentLiked}
+          onClose={handleCloseLightbox}
+          onSelectIndex={(idx) => setSelectedIndex(idx)}
+          onToggleLike={toggleLikePhoto}
+        />
+      )}
+
+      {/* Floating Toast Notification */}
+      {toastMessage && (
+        <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 bg-charcoal-900/95 text-amber-200 text-xs font-medium rounded-full shadow-2xl border border-champagne-gold/30 animate-in fade-in duration-200 flex items-center gap-2">
+          <span>{toastMessage}</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default AlbumMasonryGallery;

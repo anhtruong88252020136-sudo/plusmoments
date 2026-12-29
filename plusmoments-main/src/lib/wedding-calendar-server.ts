@@ -1,0 +1,1411 @@
+import type { Prisma } from '@prisma/client';
+import { prisma } from '@/lib/prisma';
+import {
+  BOOKED_LEAD_STATUSES,
+  CONFIRMED_ORDER_STATUSES,
+  PENDING_HOLD_TTL_MINUTES,
+  buildWeddingCalendarMonth,
+  formatDateKey,
+  formatDisplayDate,
+  getTodayVietnamParts,
+  pad2,
+  parseFlexibleDateKey,
+  type CalendarBookingRef,
+  type DemandLevel,
+  type WeddingCalendarDay,
+  type WeddingCalendarMonthSummary,
+} from '@/lib/wedding-calendar';
+
+const LEAD_QUERY_TAKE_LIMIT = 600;
+const ORDER_QUERY_TAKE_LIMIT = 400;
+export const CALENDAR_MIN_YEAR = 2024;
+export const CALENDAR_MAX_YEAR = 2035;
+export const MAX_BULK_OVERRIDE_DAYS = 90;
+
+const VALID_DEMAND_LEVELS = new Set<DemandLevel>(['LOW', 'MEDIUM', 'HIGH', 'FULL']);
+
+export function normalizeContactPhone(raw?: string | null): string | null {
+  if (!raw) return null;
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return null;
+  if (digits.startsWith('0084') && digits.length >= 12) {
+    digits = digits.slice(4);
+    return digits.startsWith('0') ? digits : `0${digits}`;
+  }
+  if (digits.startsWith('84') && digits.length >= 10) {
+    digits = digits.slice(2);
+    return digits.startsWith('0') ? digits : `0${digits}`;
+  }
+  return digits;
+}
+
+export function normalizeContactEmail(raw?: string | null): string | null {
+  if (!raw) return null;
+  const normalized = raw.trim().toLowerCase();
+  return normalized.includes('@') ? normalized : null;
+}
+
+export interface CalendarLeadRecord {
+  id: string;
+  fullName: string;
+  phone: string;
+  email?: string | null;
+  customerEmail?: string | null;
+  weddingDate: string | null;
+  packageInterested?: string | null;
+  expectedPackage?: string | null;
+  status: string;
+  notes?: string | null;
+}
+
+export interface CalendarOrderRecord {
+  id: string;
+  orderCode: string;
+  customerName: string;
+  customerPhone: string;
+  customerEmail?: string | null;
+  weddingDate: string | null;
+  packageName: string;
+  amount: number;
+  status: string;
+  notes?: string | null;
+  createdAt?: Date | string | null;
+}
+
+/**
+ * Strictly resolve an Order's wedding/shoot dateKey:
+ * 1. Parse `order.weddingDate`
+ * 2. Fallback only to an explicit valid date inside `order.notes`
+ * Never fall back to `paidAt` or `createdAt`.
+ */
+export function resolveOrderWeddingDateKey(
+  order: Pick<CalendarOrderRecord, 'id' | 'orderCode' | 'status' | 'weddingDate' | 'notes'>
+): string | null {
+  const fromWeddingDate = parseFlexibleDateKey(order.weddingDate);
+  if (fromWeddingDate) return fromWeddingDate;
+
+  const fromNotes = parseFlexibleDateKey(order.notes);
+  if (fromNotes) return fromNotes;
+
+  console.warn(
+    `[wedding-calendar] Order ${order.orderCode || order.id} (id=${order.id}, status=${order.status}) has no valid weddingDate or date in notes — skipped from calendar.`
+  );
+  return null;
+}
+
+interface InternalBookingEntry {
+  ref: CalendarBookingRef;
+  normalizedPhone: string | null;
+  normalizedEmails: string[];
+}
+
+/**
+ * Group Leads and Orders by dateKey for a target month and deduplicate
+ * `LeadBooking(BOOKED)` records that match a confirmed `Order` for the same customer on the same date.
+ */
+export function buildBookingsByDateForMonth(params: {
+  year: number;
+  month: number;
+  leads: CalendarLeadRecord[];
+  orders: CalendarOrderRecord[];
+}): Record<string, CalendarBookingRef[]> {
+  const { year, month, leads, orders } = params;
+  const monthPrefix = `${year}-${pad2(month)}-`;
+
+  const entriesByDate: Record<string, InternalBookingEntry[]> = {};
+
+  const pushEntry = (dateKey: string, entry: InternalBookingEntry) => {
+    if (!dateKey.startsWith(monthPrefix)) return;
+    if (!entriesByDate[dateKey]) {
+      entriesByDate[dateKey] = [];
+    }
+    entriesByDate[dateKey].push(entry);
+  };
+
+  for (const order of orders) {
+    const dateKey = resolveOrderWeddingDateKey(order);
+    if (!dateKey) continue;
+
+    const email = normalizeContactEmail(order.customerEmail);
+    const createdAtIso =
+      order.createdAt instanceof Date
+        ? order.createdAt.toISOString()
+        : typeof order.createdAt === 'string' && order.createdAt.trim()
+          ? order.createdAt
+          : null;
+
+    pushEntry(dateKey, {
+      ref: {
+        id: order.id,
+        type: 'ORDER',
+        orderCode: order.orderCode,
+        customerName: order.customerName,
+        phone: order.customerPhone,
+        packageName: order.packageName,
+        amount: order.amount,
+        status: order.status,
+        notes: order.notes ?? null,
+        createdAt: createdAtIso,
+      },
+      normalizedPhone: normalizeContactPhone(order.customerPhone),
+      normalizedEmails: email ? [email] : [],
+    });
+  }
+
+  for (const lead of leads) {
+    const dateKey = parseFlexibleDateKey(lead.weddingDate);
+    if (!dateKey) continue;
+
+    const emails = [
+      normalizeContactEmail(lead.email),
+      normalizeContactEmail(lead.customerEmail),
+    ].filter((v): v is string => Boolean(v));
+
+    pushEntry(dateKey, {
+      ref: {
+        id: lead.id,
+        type: 'LEAD',
+        customerName: lead.fullName,
+        phone: lead.phone,
+        packageName: lead.packageInterested || lead.expectedPackage || null,
+        status: lead.status,
+        notes: lead.notes ?? null,
+      },
+      normalizedPhone: normalizeContactPhone(lead.phone),
+      normalizedEmails: emails,
+    });
+  }
+
+  const bookingsByDate: Record<string, CalendarBookingRef[]> = {};
+
+  for (const [dateKey, entries] of Object.entries(entriesByDate)) {
+    const confirmedOrderPhones = new Set<string>();
+    const confirmedOrderEmails = new Set<string>();
+
+    for (const entry of entries) {
+      if (
+        entry.ref.type === 'ORDER' &&
+        CONFIRMED_ORDER_STATUSES.has(entry.ref.status.trim().toUpperCase())
+      ) {
+        if (entry.normalizedPhone) confirmedOrderPhones.add(entry.normalizedPhone);
+        for (const email of entry.normalizedEmails) {
+          confirmedOrderEmails.add(email);
+        }
+      }
+    }
+
+    const dedupedRefs: CalendarBookingRef[] = [];
+    for (const entry of entries) {
+      const isBookedLead =
+        entry.ref.type === 'LEAD' &&
+        BOOKED_LEAD_STATUSES.has(entry.ref.status.trim().toUpperCase());
+
+      if (isBookedLead) {
+        const matchedByPhone = Boolean(
+          entry.normalizedPhone && confirmedOrderPhones.has(entry.normalizedPhone)
+        );
+        const matchedByEmail = entry.normalizedEmails.some((email) =>
+          confirmedOrderEmails.has(email)
+        );
+        if (matchedByPhone || matchedByEmail) {
+          // Confirmed Order is the primary slot record for this customer on this date
+          continue;
+        }
+      }
+
+      dedupedRefs.push(entry.ref);
+    }
+
+    if (dedupedRefs.length > 0) {
+      bookingsByDate[dateKey] = dedupedRefs;
+    }
+  }
+
+  return bookingsByDate;
+}
+
+export interface CalendarConceptPhotos {
+  ceremony: string; // HIGH (Lịch Đỏ — Lễ Gia Tiên / Phóng Sự Cưới)
+  weekend: string; // MEDIUM (Lịch Cam — Studio / Luxury / Cuối tuần)
+  prewedding: string; // LOW (Lịch Xanh — Ngoại cảnh / Pre-wedding lãng mạn)
+}
+
+/**
+ * Resolve real wedding photographs from published Albums in PostgreSQL
+ * to pair each calendar demand mood with authentic PlusMoments imagery.
+ * Returns empty strings when DB has no published albums (strictly zero fake fallback photos).
+ */
+export async function getCalendarConceptPhotos(): Promise<CalendarConceptPhotos> {
+  const albums = await prisma.album
+    .findMany({
+      where: {
+        published: true,
+        coverImage: { not: '' },
+      },
+      orderBy: [{ featured: 'desc' }, { orderIndex: 'asc' }, { createdAt: 'desc' }],
+      take: 24,
+      select: {
+        title: true,
+        concept: true,
+        location: true,
+        coverImage: true,
+      },
+    })
+    .catch(() => []);
+
+  const validAlbums = albums.filter((a) => a.coverImage && a.coverImage.trim().length > 0);
+  if (validAlbums.length === 0) {
+    return {
+      ceremony: '',
+      weekend: '',
+      prewedding: '',
+    };
+  }
+
+  const pickByKeywords = (keywords: string[], used: Set<string>): string => {
+    for (const album of validAlbums) {
+      if (used.has(album.coverImage)) continue;
+      const hay = `${album.title} ${album.concept || ''} ${album.location || ''}`.toLowerCase();
+      if (keywords.some((kw) => hay.includes(kw))) {
+        used.add(album.coverImage);
+        return album.coverImage;
+      }
+    }
+    const unused = validAlbums.find((a) => !used.has(a.coverImage));
+    const chosen = (unused || validAlbums[0]).coverImage;
+    used.add(chosen);
+    return chosen;
+  };
+
+  const used = new Set<string>();
+  const ceremony = pickByKeywords(
+    ['phóng sự', 'gia tiên', 'vu quy', 'thành hôn', 'lễ cưới', 'áo dài', 'tiệc', 'truyền thống'],
+    used
+  );
+  const prewedding = pickByKeywords(
+    ['đà lạt', 'ngoại cảnh', 'pre-wedding', 'prewedding', 'biển', 'vườn', 'thiên nhiên', 'rừng', 'hoàng hôn'],
+    used
+  );
+  const weekend = pickByKeywords(
+    ['studio', 'hàn quốc', 'luxury', 'minimal', 'classic', 'phim trường', 'tinh khôi'],
+    used
+  );
+
+  return {
+    ceremony,
+    weekend,
+    prewedding,
+  };
+}
+
+export async function getWeddingCalendarMonthData(params: {
+  year: number;
+  month: number; // 1-12
+  includeAdminDetails?: boolean;
+  now?: Date;
+}): Promise<WeddingCalendarMonthSummary> {
+  const { year, month, includeAdminDetails = false, now } = params;
+  const monthPrefix = `${year}-${pad2(month)}-`;
+
+  let overrides;
+  let leads;
+  let orders;
+
+  try {
+    [overrides, leads, orders] = await Promise.all([
+      prisma.calendarDayOverride.findMany({
+        where: {
+          dateKey: { startsWith: monthPrefix },
+        },
+      }),
+      prisma.leadBooking.findMany({
+        where: {
+          status: { not: 'CANCELLED' },
+          weddingDate: { not: null },
+        },
+        select: {
+          id: true,
+          fullName: true,
+          phone: true,
+          email: true,
+          customerEmail: true,
+          weddingDate: true,
+          packageInterested: true,
+          expectedPackage: true,
+          status: true,
+          notes: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: LEAD_QUERY_TAKE_LIMIT,
+      }),
+      prisma.order.findMany({
+        where: {
+          status: { in: ['PENDING', 'PAID', 'IN_PROGRESS', 'COMPLETED'] },
+        },
+        select: {
+          id: true,
+          orderCode: true,
+          customerName: true,
+          customerPhone: true,
+          customerEmail: true,
+          weddingDate: true,
+          packageName: true,
+          amount: true,
+          status: true,
+          notes: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: ORDER_QUERY_TAKE_LIMIT,
+      }),
+    ]);
+  } catch (error) {
+    console.error(
+      `[wedding-calendar] Failed to query calendar data for ${year}-${pad2(month)}:`,
+      error
+    );
+    throw error;
+  }
+
+  if (leads.length >= LEAD_QUERY_TAKE_LIMIT) {
+    console.warn(
+      `[wedding-calendar] LeadBooking query reached take limit (${LEAD_QUERY_TAKE_LIMIT}) for ${year}-${pad2(month)}. Older records may be truncated.`
+    );
+  }
+  if (orders.length >= ORDER_QUERY_TAKE_LIMIT) {
+    console.warn(
+      `[wedding-calendar] Order query reached take limit (${ORDER_QUERY_TAKE_LIMIT}) for ${year}-${pad2(month)}. Older records may be truncated.`
+    );
+  }
+
+  const bookingsByDate = buildBookingsByDateForMonth({
+    year,
+    month,
+    leads,
+    orders,
+  });
+
+  return buildWeddingCalendarMonth(
+    {
+      year,
+      month,
+      overrides,
+      bookingsByDate,
+      includeAdminDetails,
+    },
+    { now }
+  );
+}
+
+// ============================================================================
+// DATE-KEY ARITHMETIC & VALIDATION HELPERS (Asia/Ho_Chi_Minh SAFE)
+// ============================================================================
+
+export function parseDateKeyParts(dateKey: string): {
+  year: number;
+  month: number;
+  day: number;
+} {
+  const [year, month, day] = dateKey.split('-').map(Number);
+  return { year, month, day };
+}
+
+export function parseStrictDateKey(raw: string): string {
+  const dateKey = parseFlexibleDateKey(raw);
+  if (!dateKey) {
+    throw new Error(
+      'Ngày không hợp lệ. Vui lòng dùng định dạng YYYY-MM-DD hoặc DD/MM/YYYY.'
+    );
+  }
+  const { year } = parseDateKeyParts(dateKey);
+  if (year < CALENDAR_MIN_YEAR || year > CALENDAR_MAX_YEAR) {
+    throw new Error(
+      `Ngày ${dateKey} nằm ngoài phạm vi hỗ trợ (${CALENDAR_MIN_YEAR}–${CALENDAR_MAX_YEAR}).`
+    );
+  }
+  return dateKey;
+}
+
+export function addDaysToDateKey(dateKey: string, offsetDays: number): string {
+  const { year, month, day } = parseDateKeyParts(dateKey);
+  const utc = new Date(Date.UTC(year, month - 1, day + offsetDays));
+  return formatDateKey(
+    utc.getUTCFullYear(),
+    utc.getUTCMonth() + 1,
+    utc.getUTCDate()
+  );
+}
+
+/**
+ * Signed difference in calendar days: positive if `toKey` is after `fromKey`,
+ * negative if `toKey` is before `fromKey`.
+ */
+export function diffDaysBetweenKeys(fromKey: string, toKey: string): number {
+  const a = parseDateKeyParts(fromKey);
+  const b = parseDateKeyParts(toKey);
+  const utcA = Date.UTC(a.year, a.month - 1, a.day);
+  const utcB = Date.UTC(b.year, b.month - 1, b.day);
+  return Math.round((utcB - utcA) / 86_400_000);
+}
+
+export function getMonthPairsInRange(
+  startKey: string,
+  endKey: string
+): Array<{ year: number; month: number }> {
+  if (startKey > endKey) return [];
+  const start = parseDateKeyParts(startKey);
+  const end = parseDateKeyParts(endKey);
+
+  const pairs: Array<{ year: number; month: number }> = [];
+  let y = start.year;
+  let m = start.month;
+
+  while (y < end.year || (y === end.year && m <= end.month)) {
+    if (y >= CALENDAR_MIN_YEAR && y <= CALENDAR_MAX_YEAR) {
+      pairs.push({ year: y, month: m });
+    }
+    if (m === 12) {
+      y += 1;
+      m = 1;
+    } else {
+      m += 1;
+    }
+  }
+
+  return pairs;
+}
+
+function getMonthMapKey(year: number, month: number): string {
+  return `${year}-${pad2(month)}`;
+}
+
+// ============================================================================
+// SERVICE 1: SUGGEST ALTERNATIVE WEDDING DATES
+// ============================================================================
+
+export interface SuggestAlternativeDatesOptions {
+  windowDays?: number;
+  limit?: number;
+  preloadedMonths?: Map<string, WeddingCalendarMonthSummary>;
+  includeMedium?: boolean;
+}
+
+export interface AlternativeWeddingDateSuggestion {
+  dateKey: string;
+  dayOffset: number;
+  demandLevel: DemandLevel;
+  demandScore: number;
+  remainingSlots: number;
+  maxSlots: number;
+  lunarLabel: string;
+  isHoangDao: boolean;
+  advice: string;
+  reason: string;
+}
+
+function buildAlternativeReason(day: WeddingCalendarDay, dayOffset: number): string {
+  const effectiveSlots = day.availableSlots ?? day.remainingSlots;
+  const parts: string[] = [
+    day.demandLevel === 'LOW' ? 'Lịch Xanh thoáng ekip' : 'Lịch Cam còn suất',
+  ];
+  if (day.lunar.isHoangDao && !day.isTamNuong && !day.isNguyetKy) {
+    parts.push('Ngày Hoàng Đạo');
+  }
+  const absOffset = Math.abs(dayOffset);
+  parts.push(
+    dayOffset > 0
+      ? `sau ngày chọn ${absOffset} ngày`
+      : `trước ngày chọn ${absOffset} ngày`
+  );
+  parts.push(`còn ${effectiveSlots}/${day.maxSlots} ekip`);
+  return parts.join(' • ');
+}
+
+export function rankAlternativeWeddingDays(params: {
+  targetDateKey: string;
+  startKey: string;
+  endKey: string;
+  days: WeddingCalendarDay[];
+  limit: number;
+  includeMedium: boolean;
+}): AlternativeWeddingDateSuggestion[] {
+  const { targetDateKey, startKey, endKey, days, limit, includeMedium } = params;
+
+  const candidates = days
+    .filter((day) => {
+      if (day.dateKey === targetDateKey) return false;
+      if (day.dateKey < startKey || day.dateKey > endKey) return false;
+      if (day.isPast) return false;
+      const effectiveAvailable = day.availableSlots ?? day.remainingSlots;
+      if (day.maxSlots <= 0 || day.remainingSlots <= 0 || effectiveAvailable <= 0) return false;
+      if (day.demandLevel === 'FULL') return false;
+      if (day.isTetBreak) return false;
+      if (day.demandLevel === 'LOW') return true;
+      if (includeMedium && day.demandLevel === 'MEDIUM') return true;
+      return false;
+    })
+    .map((day) => ({
+      day,
+      dayOffset: diffDaysBetweenKeys(targetDateKey, day.dateKey),
+    }));
+
+  const getAuspiciousTier = (day: WeddingCalendarDay): number => {
+    const isTaboo = Boolean(day.isTamNuong || day.isNguyetKy);
+    if (!isTaboo && day.lunar.isHoangDao) return 0;
+    if (!isTaboo) return 1;
+    if (day.lunar.isHoangDao) return 2;
+    return 3;
+  };
+
+  candidates.sort((a, b) => {
+    // 1. LOW before MEDIUM
+    const levelA = a.day.demandLevel === 'LOW' ? 0 : 1;
+    const levelB = b.day.demandLevel === 'LOW' ? 0 : 1;
+    if (levelA !== levelB) return levelA - levelB;
+
+    // 2. Non-taboo + Hoàng Đạo preferred
+    const tierA = getAuspiciousTier(a.day);
+    const tierB = getAuspiciousTier(b.day);
+    if (tierA !== tierB) return tierA - tierB;
+
+    // 3. Closest to targetDateKey; prefer date AFTER target on ties
+    const absA = Math.abs(a.dayOffset);
+    const absB = Math.abs(b.dayOffset);
+    if (absA !== absB) return absA - absB;
+    if (a.dayOffset !== b.dayOffset) return b.dayOffset - a.dayOffset;
+
+    // 4. Lower demandScore (more open schedule)
+    const scoreA = a.day.demandScore ?? 0;
+    const scoreB = b.day.demandScore ?? 0;
+    if (scoreA !== scoreB) return scoreA - scoreB;
+
+    return a.day.dateKey.localeCompare(b.day.dateKey);
+  });
+
+  return candidates.slice(0, limit).map(({ day, dayOffset }) => ({
+    dateKey: day.dateKey,
+    dayOffset,
+    demandLevel: day.demandLevel,
+    demandScore: day.demandScore ?? 0,
+    remainingSlots: day.availableSlots ?? day.remainingSlots,
+    maxSlots: day.maxSlots,
+    lunarLabel: day.lunar.fullLabel,
+    isHoangDao: day.lunar.isHoangDao,
+    advice: day.advice,
+    reason: buildAlternativeReason(day, dayOffset),
+  }));
+}
+
+export async function suggestAlternativeWeddingDates(
+  targetDateKey: string,
+  options?: SuggestAlternativeDatesOptions
+): Promise<AlternativeWeddingDateSuggestion[]> {
+  const normalizedTarget = parseStrictDateKey(targetDateKey);
+
+  const rawWindow = options?.windowDays ?? 14;
+  const windowDays = Number.isFinite(rawWindow)
+    ? Math.max(1, Math.min(30, Math.floor(rawWindow)))
+    : 14;
+
+  const rawLimit = options?.limit ?? 3;
+  const limit = Number.isFinite(rawLimit)
+    ? Math.max(1, Math.min(10, Math.floor(rawLimit)))
+    : 3;
+
+  const includeMedium = options?.includeMedium !== false;
+
+  const startKey = addDaysToDateKey(normalizedTarget, -windowDays);
+  const endKey = addDaysToDateKey(normalizedTarget, windowDays);
+  const monthPairs = getMonthPairsInRange(startKey, endKey);
+
+  const monthCache = new Map<string, WeddingCalendarMonthSummary>(
+    options?.preloadedMonths ? options.preloadedMonths.entries() : []
+  );
+
+  const missingPairs = monthPairs.filter(
+    ({ year, month }) => !monthCache.has(getMonthMapKey(year, month))
+  );
+
+  if (missingPairs.length > 0) {
+    const loaded = await Promise.all(
+      missingPairs.map(({ year, month }) =>
+        getWeddingCalendarMonthData({
+          year,
+          month,
+          includeAdminDetails: false,
+        })
+      )
+    );
+    for (const summary of loaded) {
+      monthCache.set(getMonthMapKey(summary.year, summary.month), summary);
+    }
+  }
+
+  const allDays: WeddingCalendarDay[] = [];
+  for (const { year, month } of monthPairs) {
+    const summary = monthCache.get(getMonthMapKey(year, month));
+    if (summary) {
+      allDays.push(...summary.days);
+    }
+  }
+
+  return rankAlternativeWeddingDays({
+    targetDateKey: normalizedTarget,
+    startKey,
+    endKey,
+    days: allDays,
+    limit,
+    includeMedium,
+  });
+}
+
+// ============================================================================
+// SERVICE 2: CHECK SINGLE WEDDING DATE AVAILABILITY
+// ============================================================================
+
+export type WeddingDateAvailabilityStatus =
+  | 'PAST'
+  | 'CLOSED'
+  | 'TET_BREAK'
+  | 'FULL'
+  | 'HELD'
+  | 'LIMITED'
+  | 'AVAILABLE';
+
+export interface CheckWeddingDateAvailabilityOptions {
+  suggestLimit?: number;
+  windowDays?: number;
+}
+
+export interface WeddingDateAvailabilityResult {
+  dateKey: string;
+  isAvailable: boolean;
+  status: WeddingDateAvailabilityStatus;
+  activeHoldCount: number;
+  availableSlots: number;
+  holdExpiresAt: string | null;
+  day: WeddingCalendarDay;
+  alternatives: AlternativeWeddingDateSuggestion[];
+}
+
+export function resolveWeddingDateAvailabilityState(day: WeddingCalendarDay): {
+  status: WeddingDateAvailabilityStatus;
+  isAvailable: boolean;
+  activeHoldCount: number;
+  availableSlots: number;
+  holdExpiresAt: string | null;
+} {
+  const activeHoldCount = day.activeHoldCount ?? 0;
+  const availableSlots =
+    day.availableSlots ?? Math.max(0, day.remainingSlots - activeHoldCount);
+  const holdExpiresAt = day.holdExpiresAt ?? null;
+
+  let status: WeddingDateAvailabilityStatus;
+  if (day.isPast) {
+    status = 'PAST';
+  } else if (day.maxSlots === 0) {
+    status = 'CLOSED';
+  } else if (day.isTetBreak) {
+    status = 'TET_BREAK';
+  } else if (day.demandLevel === 'FULL' || day.remainingSlots <= 0) {
+    status = 'FULL';
+  } else if (availableSlots <= 0) {
+    status = 'HELD';
+  } else if (day.demandLevel === 'HIGH' || availableSlots === 1) {
+    status = 'LIMITED';
+  } else {
+    status = 'AVAILABLE';
+  }
+
+  const isAvailable = status === 'AVAILABLE' || status === 'LIMITED';
+  return {
+    status,
+    isAvailable,
+    activeHoldCount,
+    availableSlots,
+    holdExpiresAt,
+  };
+}
+
+export async function checkWeddingDateAvailability(
+  rawDate: string,
+  options?: CheckWeddingDateAvailabilityOptions
+): Promise<WeddingDateAvailabilityResult> {
+  const dateKey = parseStrictDateKey(rawDate);
+  const { year, month } = parseDateKeyParts(dateKey);
+
+  const monthData = await getWeddingCalendarMonthData({
+    year,
+    month,
+    includeAdminDetails: false,
+  });
+
+  const day = monthData.days.find((d) => d.dateKey === dateKey);
+  if (!day) {
+    throw new Error(`Không tìm thấy dữ liệu lịch cho ngày ${dateKey}.`);
+  }
+
+  const { status, isAvailable, activeHoldCount, availableSlots, holdExpiresAt } =
+    resolveWeddingDateAvailabilityState(day);
+
+  let alternatives: AlternativeWeddingDateSuggestion[] = [];
+  if (!isAvailable || status === 'LIMITED' || day.demandLevel === 'HIGH') {
+    const preloadedMonths = new Map<string, WeddingCalendarMonthSummary>([
+      [getMonthMapKey(year, month), monthData],
+    ]);
+    alternatives = await suggestAlternativeWeddingDates(dateKey, {
+      limit: options?.suggestLimit ?? 3,
+      windowDays: options?.windowDays ?? 14,
+      preloadedMonths,
+    });
+  }
+
+  return {
+    dateKey,
+    isAvailable,
+    status,
+    activeHoldCount,
+    availableSlots,
+    holdExpiresAt,
+    day,
+    alternatives,
+  };
+}
+
+// ============================================================================
+// TRANSACTIONAL SLOT GUARD FOR ORDER CREATION (15-MIN SOFT-HOLD + ANTI-OVERBOOK)
+// ============================================================================
+
+export type WeddingSlotConflictCode =
+  | 'SLOT_HELD'
+  | 'SLOT_FULL'
+  | 'DATE_CLOSED'
+  | 'DATE_PAST';
+
+export class WeddingSlotConflictError extends Error {
+  public readonly statusCode = 409;
+  public readonly code: WeddingSlotConflictCode;
+  public readonly dateKey: string;
+  public readonly holdExpiresAt: string | null;
+
+  constructor(params: {
+    code: WeddingSlotConflictCode;
+    message: string;
+    dateKey: string;
+    holdExpiresAt?: string | null;
+  }) {
+    super(params.message);
+    this.name = 'WeddingSlotConflictError';
+    this.code = params.code;
+    this.dateKey = params.dateKey;
+    this.holdExpiresAt = params.holdExpiresAt ?? null;
+  }
+}
+
+/**
+ * Verify inside a Prisma transaction that a wedding date still has an available
+ * slot (accounting for confirmed orders, booked leads, Admin overrides, and
+ * active 15-minute soft-holds from recent PENDING VietQR orders).
+ *
+ * Uses a PostgreSQL transaction-scoped advisory lock per `dateKey` to serialize
+ * concurrent bookings for the same date without schema changes.
+ *
+ * Throws `WeddingSlotConflictError` (HTTP 409) when the date cannot be booked.
+ */
+export async function assertWeddingDateSlotAvailable(
+  tx: Prisma.TransactionClient,
+  rawWeddingDate?: string | null,
+  options?: { now?: Date }
+): Promise<{ checked: boolean; dateKey: string | null; day?: WeddingCalendarDay }> {
+  const dateKey = parseFlexibleDateKey(rawWeddingDate);
+  if (!dateKey) {
+    return { checked: false, dateKey: null };
+  }
+
+  const { year, month, day: dayNum } = parseDateKeyParts(dateKey);
+  const displayDate = formatDisplayDate(year, month, dayNum);
+  const today = getTodayVietnamParts();
+
+  if (dateKey < today.dateKey) {
+    throw new WeddingSlotConflictError({
+      code: 'DATE_PAST',
+      dateKey,
+      message: `Ngày ${displayDate} đã qua. Vui lòng chọn ngày từ hôm nay trở đi để đặt lịch.`,
+    });
+  }
+
+  // Serialize concurrent bookings targeting the exact same dateKey within this transaction
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`wedding_slot:${dateKey}`}))`;
+
+  const [override, leads, orders] = await Promise.all([
+    tx.calendarDayOverride.findUnique({
+      where: { dateKey },
+    }),
+    tx.leadBooking.findMany({
+      where: {
+        status: { not: 'CANCELLED' },
+        weddingDate: { not: null },
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        email: true,
+        customerEmail: true,
+        weddingDate: true,
+        packageInterested: true,
+        expectedPackage: true,
+        status: true,
+        notes: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: LEAD_QUERY_TAKE_LIMIT,
+    }),
+    tx.order.findMany({
+      where: {
+        status: { in: ['PENDING', 'PAID', 'IN_PROGRESS', 'COMPLETED'] },
+      },
+      select: {
+        id: true,
+        orderCode: true,
+        customerName: true,
+        customerPhone: true,
+        customerEmail: true,
+        weddingDate: true,
+        packageName: true,
+        amount: true,
+        status: true,
+        notes: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: 'desc' },
+      take: ORDER_QUERY_TAKE_LIMIT,
+    }),
+  ]);
+
+  const bookingsByDate = buildBookingsByDateForMonth({
+    year,
+    month,
+    leads,
+    orders,
+  });
+
+  const monthData = buildWeddingCalendarMonth(
+    {
+      year,
+      month,
+      overrides: override ? [override] : [],
+      bookingsByDate,
+      includeAdminDetails: false,
+    },
+    { now: options?.now ?? new Date() }
+  );
+
+  const day = monthData.days.find((d) => d.dateKey === dateKey);
+  if (!day) {
+    throw new Error(`Không tìm thấy dữ liệu lịch cho ngày ${dateKey}.`);
+  }
+
+  if (day.maxSlots === 0) {
+    throw new WeddingSlotConflictError({
+      code: 'DATE_CLOSED',
+      dateKey,
+      message: `Ngày ${displayDate} hiện đang tạm đóng nhận lịch. Vui lòng chọn ngày khác hoặc liên hệ Concierge.`,
+    });
+  }
+
+  if (day.demandLevel === 'FULL' || day.bookedCount >= day.maxSlots) {
+    throw new WeddingSlotConflictError({
+      code: 'SLOT_FULL',
+      dateKey,
+      message: `Ngày ${displayDate} đã kín lịch (${day.bookedCount}/${day.maxSlots} ekip). Vui lòng chọn ngày gợi ý liền kề còn trống.`,
+    });
+  }
+
+  const activeHoldCount = day.activeHoldCount ?? 0;
+  const availableSlots =
+    day.availableSlots ?? Math.max(0, day.maxSlots - day.bookedCount - activeHoldCount);
+
+  if (availableSlots <= 0) {
+    throw new WeddingSlotConflictError({
+      code: 'SLOT_HELD',
+      dateKey,
+      holdExpiresAt: day.holdExpiresAt ?? null,
+      message: `Suất ekip cuối của ngày ${displayDate} đang được khách hàng khác tạm giữ ${PENDING_HOLD_TTL_MINUTES} phút chờ thanh toán VietQR. Vui lòng chờ hết thời gian giữ chỗ hoặc chọn ngày khác.`,
+    });
+  }
+
+  return { checked: true, dateKey, day };
+}
+
+// ============================================================================
+// SERVICE 3: BULK UPSERT / CLEAR CALENDAR OVERRIDES (ADMIN ONLY)
+// ============================================================================
+
+export interface BulkCalendarOverrideInput {
+  dateKeys?: string[];
+  startDate?: string;
+  endDate?: string;
+  demandLevel?: DemandLevel | null;
+  maxSlots?: number;
+  customLabel?: string | null;
+  adminNote?: string | null;
+  note?: string | null;
+  clearOverrides?: boolean;
+}
+
+export interface BulkCalendarOverrideResult {
+  processedCount: number;
+  dateKeys: string[];
+  mode: 'UPSERT' | 'CLEAR';
+}
+
+interface NormalizedBulkOverridePlan {
+  mode: 'UPSERT' | 'CLEAR';
+  dateKeys: string[];
+  hasDemandLevel: boolean;
+  demandLevel: DemandLevel | null;
+  hasMaxSlots: boolean;
+  maxSlots: number | undefined;
+  hasCustomLabel: boolean;
+  customLabel: string | null | undefined;
+  hasAdminNote: boolean;
+  adminNote: string | null | undefined;
+}
+
+export function validateBulkCalendarOverrideInput(
+  input: BulkCalendarOverrideInput
+): NormalizedBulkOverridePlan {
+  if (!input || typeof input !== 'object') {
+    throw new Error('Dữ liệu cấu hình hàng loạt không hợp lệ.');
+  }
+
+  const keySet = new Set<string>();
+
+  if (input.dateKeys !== undefined) {
+    if (!Array.isArray(input.dateKeys)) {
+      throw new Error('dateKeys phải là một mảng chuỗi ngày hợp lệ.');
+    }
+    for (const rawKey of input.dateKeys) {
+      if (typeof rawKey !== 'string') {
+        throw new Error('Mỗi phần tử trong dateKeys phải là chuỗi ngày hợp lệ.');
+      }
+      keySet.add(parseStrictDateKey(rawKey));
+    }
+  }
+
+  const hasStart = input.startDate !== undefined && input.startDate !== '';
+  const hasEnd = input.endDate !== undefined && input.endDate !== '';
+  if (hasStart !== hasEnd) {
+    throw new Error(
+      'Cần cung cấp đủ cả startDate và endDate khi thao tác theo khoảng ngày.'
+    );
+  }
+  if (hasStart && hasEnd) {
+    const startKey = parseStrictDateKey(input.startDate!);
+    const endKey = parseStrictDateKey(input.endDate!);
+    if (startKey > endKey) {
+      throw new Error(
+        `Ngày bắt đầu (${startKey}) không được lớn hơn ngày kết thúc (${endKey}).`
+      );
+    }
+    const spanDays = diffDaysBetweenKeys(startKey, endKey) + 1;
+    if (spanDays > MAX_BULK_OVERRIDE_DAYS) {
+      throw new Error(
+        `Chỉ hỗ trợ thao tác hàng loạt tối đa ${MAX_BULK_OVERRIDE_DAYS} ngày mỗi lần (đang chọn ${spanDays} ngày).`
+      );
+    }
+    for (let offset = 0; offset < spanDays; offset++) {
+      keySet.add(addDaysToDateKey(startKey, offset));
+    }
+  }
+
+  const normalizedKeys = Array.from(keySet).sort();
+  if (normalizedKeys.length === 0) {
+    throw new Error('Danh sách ngày cần cập nhật không được để trống.');
+  }
+  if (normalizedKeys.length > MAX_BULK_OVERRIDE_DAYS) {
+    throw new Error(
+      `Chỉ hỗ trợ thao tác hàng loạt tối đa ${MAX_BULK_OVERRIDE_DAYS} ngày mỗi lần (đang chọn ${normalizedKeys.length} ngày).`
+    );
+  }
+
+  if (input.clearOverrides === true) {
+    return {
+      mode: 'CLEAR',
+      dateKeys: normalizedKeys,
+      hasDemandLevel: false,
+      demandLevel: null,
+      hasMaxSlots: false,
+      maxSlots: undefined,
+      hasCustomLabel: false,
+      customLabel: undefined,
+      hasAdminNote: false,
+      adminNote: undefined,
+    };
+  }
+
+  // Validate maxSlots
+  const hasMaxSlots = input.maxSlots !== undefined;
+  let validatedMaxSlots: number | undefined;
+  if (hasMaxSlots) {
+    if (
+      typeof input.maxSlots !== 'number' ||
+      !Number.isInteger(input.maxSlots) ||
+      input.maxSlots < 0 ||
+      input.maxSlots > 20
+    ) {
+      throw new Error('maxSlots phải là số nguyên trong khoảng 0..20.');
+    }
+    validatedMaxSlots = input.maxSlots;
+  }
+
+  // Validate demandLevel
+  const hasDemandLevel = input.demandLevel !== undefined;
+  let validatedDemandLevel: DemandLevel | null = null;
+  if (hasDemandLevel && input.demandLevel !== null) {
+    if (typeof input.demandLevel !== 'string') {
+      throw new Error('demandLevel không hợp lệ. Chỉ chấp nhận LOW, MEDIUM, HIGH hoặc FULL.');
+    }
+    const upper = input.demandLevel.trim().toUpperCase() as DemandLevel;
+    if (!VALID_DEMAND_LEVELS.has(upper)) {
+      throw new Error('demandLevel không hợp lệ. Chỉ chấp nhận LOW, MEDIUM, HIGH hoặc FULL.');
+    }
+    validatedDemandLevel = upper;
+  }
+
+  // Validate customLabel (max 60 chars, strip AI icons)
+  const hasCustomLabel = input.customLabel !== undefined;
+  let validatedCustomLabel: string | null | undefined;
+  if (hasCustomLabel) {
+    if (input.customLabel === null) {
+      validatedCustomLabel = null;
+    } else if (typeof input.customLabel !== 'string') {
+      throw new Error('customLabel phải là chuỗi ký tự.');
+    } else {
+      const cleaned = input.customLabel
+        .replace(/[✦✨★☆🌟]/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (cleaned.length > 60) {
+        throw new Error('customLabel không được vượt quá 60 ký tự.');
+      }
+      validatedCustomLabel = cleaned || null;
+    }
+  }
+
+  // Validate adminNote / note alias (max 300 chars, mapped to Prisma `adminNote`)
+  const hasAdminNote = input.adminNote !== undefined || input.note !== undefined;
+  const rawNote = input.adminNote !== undefined ? input.adminNote : input.note;
+  let validatedAdminNote: string | null | undefined;
+  if (hasAdminNote) {
+    if (rawNote === null) {
+      validatedAdminNote = null;
+    } else if (typeof rawNote !== 'string') {
+      throw new Error('Ghi chú nội bộ (adminNote) phải là chuỗi ký tự.');
+    } else {
+      const trimmed = rawNote.trim();
+      if (trimmed.length > 300) {
+        throw new Error('Ghi chú nội bộ (adminNote) không được vượt quá 300 ký tự.');
+      }
+      validatedAdminNote = trimmed || null;
+    }
+  }
+
+  if (!hasDemandLevel && !hasMaxSlots && !hasCustomLabel && !hasAdminNote) {
+    throw new Error(
+      'Cần cung cấp ít nhất một trường cấu hình (demandLevel, maxSlots, customLabel hoặc adminNote) hoặc bật clearOverrides.'
+    );
+  }
+
+  return {
+    mode: 'UPSERT',
+    dateKeys: normalizedKeys,
+    hasDemandLevel,
+    demandLevel: validatedDemandLevel,
+    hasMaxSlots,
+    maxSlots: validatedMaxSlots,
+    hasCustomLabel,
+    customLabel: validatedCustomLabel,
+    hasAdminNote,
+    adminNote: validatedAdminNote,
+  };
+}
+
+/**
+ * Bulk upsert or clear `CalendarDayOverride` rows inside a single Prisma transaction.
+ *
+ * **SECURITY:** Admin / Super Admin authorization MUST be enforced by the calling
+ * API route before invoking this service.
+ */
+export async function bulkUpsertCalendarOverrides(
+  input: BulkCalendarOverrideInput
+): Promise<BulkCalendarOverrideResult> {
+  const plan = validateBulkCalendarOverrideInput(input);
+
+  try {
+    if (plan.mode === 'CLEAR') {
+      await prisma.$transaction(async (tx) => {
+        await tx.calendarDayOverride.deleteMany({
+          where: {
+            dateKey: { in: plan.dateKeys },
+          },
+        });
+      });
+
+      return {
+        processedCount: plan.dateKeys.length,
+        dateKeys: plan.dateKeys,
+        mode: 'CLEAR',
+      };
+    }
+
+    const effectiveCreateDemandLevel =
+      plan.maxSlots === 0 ? 'FULL' : plan.demandLevel ?? '';
+
+    await prisma.$transaction(async (tx) => {
+      for (const dateKey of plan.dateKeys) {
+        const updateData: {
+          demandLevel?: string;
+          maxSlots?: number;
+          customLabel?: string | null;
+          adminNote?: string | null;
+        } = {};
+
+        if (plan.maxSlots === 0) {
+          updateData.demandLevel = 'FULL';
+        } else if (plan.hasDemandLevel) {
+          updateData.demandLevel = plan.demandLevel ?? '';
+        }
+
+        if (plan.hasMaxSlots && plan.maxSlots !== undefined) {
+          updateData.maxSlots = plan.maxSlots;
+        }
+        if (plan.hasCustomLabel) {
+          updateData.customLabel = plan.customLabel ?? null;
+        }
+        if (plan.hasAdminNote) {
+          updateData.adminNote = plan.adminNote ?? null;
+        }
+
+        await tx.calendarDayOverride.upsert({
+          where: { dateKey },
+          create: {
+            dateKey,
+            demandLevel: effectiveCreateDemandLevel,
+            maxSlots: plan.maxSlots ?? 3,
+            customLabel: plan.customLabel ?? null,
+            adminNote: plan.adminNote ?? null,
+          },
+          update: updateData,
+        });
+      }
+    });
+
+    return {
+      processedCount: plan.dateKeys.length,
+      dateKeys: plan.dateKeys,
+      mode: 'UPSERT',
+    };
+  } catch (error) {
+    console.error('[wedding-calendar] bulkUpsertCalendarOverrides failed:', error);
+    throw error;
+  }
+}
+
+// ============================================================================
+// SERVICE 4: CALENDAR MONTH ANALYTICS (ADMIN ONLY)
+// ============================================================================
+
+export interface CalendarPeakDayMetric {
+  dateKey: string;
+  demandLevel: DemandLevel;
+  demandScore: number;
+  bookedCount: number;
+  maxSlots: number;
+  leadCount: number;
+  badgeLabel: string | null;
+}
+
+export interface CalendarPromoCandidateDay {
+  dateKey: string;
+  demandScore: number;
+  remainingSlots: number;
+  lunarLabel: string;
+  isWeekend: boolean;
+}
+
+export interface CalendarMonthAnalytics {
+  year: number;
+  month: number;
+  monthLabel: string;
+  totalDays: number;
+  openDays: number;
+  closedDays: number;
+  tetBreakDays: number;
+  totalCapacity: number;
+  totalBookedSlots: number;
+  totalPendingOrders: number;
+  totalLeads: number;
+  occupancyRate: number;
+  distribution: Record<DemandLevel, number>;
+  confirmedRevenue: number;
+  topPeakDays: CalendarPeakDayMetric[];
+  promoCandidateCount: number;
+  promoCandidateDays: CalendarPromoCandidateDay[];
+}
+
+export function computeCalendarMonthAnalytics(
+  monthData: WeddingCalendarMonthSummary
+): CalendarMonthAnalytics {
+  let openDays = 0;
+  let closedDays = 0;
+  let tetBreakDays = 0;
+  let totalCapacity = 0;
+  let totalBookedSlots = 0;
+  let totalLeads = 0;
+
+  const seenConfirmedOrderIds = new Set<string>();
+  const seenPendingOrderIds = new Set<string>();
+  let confirmedRevenue = 0;
+  let totalPendingOrders = 0;
+
+  for (const day of monthData.days) {
+    if (day.maxSlots === 0) {
+      closedDays += 1;
+    }
+    if (day.isTetBreak) {
+      tetBreakDays += 1;
+    }
+    if (day.maxSlots > 0 && !day.isTetBreak) {
+      openDays += 1;
+      totalCapacity += day.maxSlots;
+    }
+
+    totalBookedSlots += day.bookedCount;
+    totalLeads += day.leadCount;
+
+    if (day.bookings && day.bookings.length > 0) {
+      for (const ref of day.bookings) {
+        if (ref.type !== 'ORDER') continue;
+        const normalizedStatus = ref.status.trim().toUpperCase();
+        if (normalizedStatus === 'PENDING') {
+          if (!seenPendingOrderIds.has(ref.id)) {
+            seenPendingOrderIds.add(ref.id);
+            totalPendingOrders += 1;
+          }
+        } else if (CONFIRMED_ORDER_STATUSES.has(normalizedStatus)) {
+          if (!seenConfirmedOrderIds.has(ref.id)) {
+            seenConfirmedOrderIds.add(ref.id);
+            if (typeof ref.amount === 'number' && Number.isFinite(ref.amount) && ref.amount > 0) {
+              confirmedRevenue += ref.amount;
+            }
+          }
+        }
+      }
+    } else if (day.pendingCount && day.pendingCount > 0) {
+      totalPendingOrders += day.pendingCount;
+    }
+  }
+
+  const occupancyRate =
+    totalCapacity > 0
+      ? Number(((totalBookedSlots / totalCapacity) * 100).toFixed(1))
+      : 0;
+
+  const topPeakDays: CalendarPeakDayMetric[] = [...monthData.days]
+    .sort((a, b) => {
+      if (b.bookedCount !== a.bookedCount) return b.bookedCount - a.bookedCount;
+      const scoreDiff = (b.demandScore ?? 0) - (a.demandScore ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      if (b.leadCount !== a.leadCount) return b.leadCount - a.leadCount;
+      return a.dateKey.localeCompare(b.dateKey);
+    })
+    .slice(0, 5)
+    .map((day) => ({
+      dateKey: day.dateKey,
+      demandLevel: day.demandLevel,
+      demandScore: day.demandScore ?? 0,
+      bookedCount: day.bookedCount,
+      maxSlots: day.maxSlots,
+      leadCount: day.leadCount,
+      badgeLabel: day.badgeLabel,
+    }));
+
+  const allPromoCandidates = monthData.days.filter(
+    (day) =>
+      !day.isPast &&
+      day.demandLevel === 'LOW' &&
+      day.bookedCount === 0 &&
+      day.maxSlots > 0 &&
+      !day.isTetBreak
+  );
+
+  const promoCandidateDays: CalendarPromoCandidateDay[] = allPromoCandidates
+    .slice(0, 10)
+    .map((day) => ({
+      dateKey: day.dateKey,
+      demandScore: day.demandScore ?? 0,
+      remainingSlots: day.remainingSlots,
+      lunarLabel: day.lunar.fullLabel,
+      isWeekend: day.isWeekend,
+    }));
+
+  return {
+    year: monthData.year,
+    month: monthData.month,
+    monthLabel: monthData.monthLabel,
+    totalDays: monthData.days.length,
+    openDays,
+    closedDays,
+    tetBreakDays,
+    totalCapacity,
+    totalBookedSlots,
+    totalPendingOrders,
+    totalLeads,
+    occupancyRate,
+    distribution: {
+      HIGH: monthData.highCount,
+      MEDIUM: monthData.mediumCount,
+      LOW: monthData.lowCount,
+      FULL: monthData.fullCount,
+    },
+    confirmedRevenue,
+    topPeakDays,
+    promoCandidateCount: allPromoCandidates.length,
+    promoCandidateDays,
+  };
+}
+
+/**
+ * Compute real-data monthly analytics for the Wedding Demand Calendar (capacity,
+ * occupancy rate, confirmed revenue, top peak days, and low-demand promo candidates).
+ *
+ * **SECURITY:** Admin / Super Admin authorization MUST be enforced by the calling
+ * API route before invoking this service.
+ */
+export async function getCalendarMonthAnalytics(
+  year: number,
+  month: number
+): Promise<CalendarMonthAnalytics> {
+  if (
+    !Number.isInteger(year) ||
+    year < CALENDAR_MIN_YEAR ||
+    year > CALENDAR_MAX_YEAR
+  ) {
+    throw new Error(
+      `Năm không hợp lệ. Chỉ hỗ trợ trong khoảng ${CALENDAR_MIN_YEAR}–${CALENDAR_MAX_YEAR}.`
+    );
+  }
+  if (!Number.isInteger(month) || month < 1 || month > 12) {
+    throw new Error('Tháng không hợp lệ. Chỉ chấp nhận giá trị từ 1 đến 12.');
+  }
+
+  const monthData = await getWeddingCalendarMonthData({
+    year,
+    month,
+    includeAdminDetails: true,
+  });
+
+  return computeCalendarMonthAnalytics(monthData);
+}
